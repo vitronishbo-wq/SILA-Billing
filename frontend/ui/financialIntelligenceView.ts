@@ -41,10 +41,10 @@ function formatCashVarianceHeadline(info: CashSessionVarianceInfo | null): {
 
   if (info.varianceStatus === 'UNCOUNTED_OPEN') {
     return {
-      valueText: `${formatKzNumber(info.expectedCash)} Kz esp.`,
+      valueText: `${formatKzNumber(info.expectedCash)} Kz esperado`,
       toneClassLight: 'text-slate-900',
       toneClassDark: 'text-white',
-      detailText: `Caixa ${info.cashier} aberto · Contagem física faz-se no fecho.`,
+      detailText: `Caixa ${info.cashier} aberta · Contagem física faz-se no fecho.`,
     };
   }
 
@@ -108,12 +108,12 @@ export function renderFinancialIntelligenceGrid(
 
   return `
     <div class="space-y-3">
-      <!-- Linha 1: 4 Perguntas Financeiras Directas (Hoje, Recebido, Por Receber, Margem) -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      <!-- Linha 1: 3 Indicadores Monetários Imediatos (1, 2, 3) -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <!-- 1. Quanto vendi hoje? -->
         <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
           <div class="flex items-start justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-600">1. Quanto vendi hoje?</span>
+            <span class="text-xs font-semibold text-slate-700">1. Quanto vendi hoje?</span>
             ${
               opts.canAccessHistory
                 ? `<button
@@ -121,7 +121,7 @@ export function renderFinancialIntelligenceGrid(
                     data-action="intel-go-today-docs"
                     data-id="${escapeHtml(snap.todayIso)}"
                     class="text-[11px] font-medium text-blue-600 hover:underline whitespace-nowrap shrink-0"
-                  >Ver docs →</button>`
+                  >Ver documentos →</button>`
                 : ''
             }
           </div>
@@ -130,18 +130,18 @@ export function renderFinancialIntelligenceGrid(
               ${formatKzNumber(snap.soldToday.grossTotal)} Kz
             </div>
             <div class="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
-              ${snap.soldToday.docCount} ${snap.soldToday.docCount === 1 ? 'venda' : 'vendas'} · Ticket ${formatKzNumber(snap.soldToday.averageTicket)} Kz
+              ${snap.soldToday.docCount} ${snap.soldToday.docCount === 1 ? 'venda' : 'vendas'} · Média ${formatKzNumber(snap.soldToday.averageTicket)} Kz
             </div>
           </div>
           <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500 font-mono tabular-nums truncate">
-            ${escapeHtml(soldDeltaText)}${snap.soldToday.returnsDeducted > 0 ? ` · NC -${formatKzNumber(snap.soldToday.returnsDeducted)}` : ''}
+            ${escapeHtml(soldDeltaText)}${snap.soldToday.returnsDeducted > 0 ? ` · Devoluções -${formatKzNumber(snap.soldToday.returnsDeducted)} Kz` : ''}
           </div>
         </div>
 
         <!-- 2. Quanto recebi efectivamente? -->
         <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
           <div class="flex items-start justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-600">2. Quanto recebi efectivamente?</span>
+            <span class="text-xs font-semibold text-slate-700">2. Quanto recebi efectivamente?</span>
             ${
               opts.canAccessCash
                 ? `<button
@@ -158,7 +158,7 @@ export function renderFinancialIntelligenceGrid(
               ${formatKzNumber(snap.collectedToday.totalReceived)} Kz
             </div>
             <div class="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums truncate">
-              Din ${formatKzNumber(snap.collectedToday.byMethod.Dinheiro)} · MCX ${formatKzNumber(snap.collectedToday.byMethod.Multicaixa)} · Trf ${formatKzNumber(snap.collectedToday.byMethod.Transferência)}
+              Dinheiro ${formatKzNumber(snap.collectedToday.byMethod.Dinheiro)} · Multicaixa ${formatKzNumber(snap.collectedToday.byMethod.Multicaixa)} · Transferência ${formatKzNumber(snap.collectedToday.byMethod.Transferência)}
             </div>
           </div>
           <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500 font-mono tabular-nums truncate">
@@ -175,7 +175,7 @@ export function renderFinancialIntelligenceGrid(
         <!-- 3. Quanto tenho por receber? -->
         <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
           <div class="flex items-start justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-600">3. Quanto tenho por receber?</span>
+            <span class="text-xs font-semibold text-slate-700">3. Quanto tenho por receber?</span>
             ${
               !snap.receivables.restricted && opts.canAccessFinance
                 ? `<button
@@ -190,9 +190,9 @@ export function renderFinancialIntelligenceGrid(
             snap.receivables.restricted
               ? `<div>
                   <div class="text-sm font-semibold text-slate-500">Acesso restrito</div>
-                  <div class="mt-0.5 text-[11px] text-slate-400">Disponível para perfil financeiro autorizado.</div>
+                  <div class="mt-0.5 text-[11px] text-slate-500">Disponível para perfil financeiro autorizado.</div>
                 </div>
-                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-400">Sem permissão de carteira</div>`
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500">Sem permissão de carteira</div>`
               : `<div>
                   <div class="text-xl font-bold font-mono tabular-nums tracking-tight ${
                     snap.receivables.totalDue > 0 ? 'text-amber-700' : 'text-slate-900'
@@ -200,7 +200,7 @@ export function renderFinancialIntelligenceGrid(
                     ${formatKzNumber(snap.receivables.totalDue)} Kz
                   </div>
                   <div class="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                    ${snap.receivables.customerCount} ${snap.receivables.customerCount === 1 ? 'cliente' : 'clientes'} · ${snap.receivables.invoiceCount} doc(s) em aberto
+                    ${snap.receivables.customerCount} ${snap.receivables.customerCount === 1 ? 'cliente' : 'clientes'} · ${snap.receivables.invoiceCount} ${snap.receivables.invoiceCount === 1 ? 'documento' : 'documentos'} em aberto
                   </div>
                 </div>
                 <div class="pt-2 border-t border-slate-100 text-[11px] font-mono tabular-nums truncate ${
@@ -208,7 +208,7 @@ export function renderFinancialIntelligenceGrid(
                 }">
                   ${
                     snap.receivables.overdueTotal > 0
-                      ? `Vencido: ${formatKzNumber(snap.receivables.overdueTotal)} Kz (${snap.receivables.overdueCount} doc.)`
+                      ? `Vencido: ${formatKzNumber(snap.receivables.overdueTotal)} Kz (${snap.receivables.overdueCount} ${snap.receivables.overdueCount === 1 ? 'documento' : 'documentos'})`
                       : snap.receivables.topDebtors[0]
                         ? `Maior saldo: ${escapeHtml(snap.receivables.topDebtors[0].name)}`
                         : 'Sem dívidas de clientes em aberto'
@@ -216,61 +216,11 @@ export function renderFinancialIntelligenceGrid(
                 </div>`
           }
         </div>
-
-        <!-- 6. Qual é a minha margem estimada? (RBAC estrito) -->
-        <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
-          <div class="flex items-start justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-600">6. Qual é a minha margem estimada?</span>
-            ${
-              !snap.estimatedMargin.restricted && opts.canAccessFinance
-                ? `<button
-                    type="button"
-                    data-action="intel-go-margins"
-                    class="text-[11px] font-medium text-blue-600 hover:underline whitespace-nowrap shrink-0"
-                  >Detalhes →</button>`
-                : ''
-            }
-          </div>
-          ${
-            snap.estimatedMargin.restricted
-              ? `<div>
-                  <div class="text-sm font-semibold text-slate-500">Protegido por perfil</div>
-                  <div class="mt-0.5 text-[11px] text-slate-400">Custos e margens ocultos para este operador.</div>
-                </div>
-                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-400">Regra RBAC activa</div>`
-              : activeMargin && activeMargin.data.estimatedMarginPct !== null
-                ? `<div>
-                    <div class="text-xl font-bold font-mono tabular-nums tracking-tight ${
-                      activeMargin.data.estimatedProfitKz >= 0 ? 'text-emerald-700' : 'text-red-700'
-                    }">
-                      ${formatKzNumber(activeMargin.data.estimatedMarginPct)}%
-                      <span class="text-xs font-semibold text-slate-600">(${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz)</span>
-                    </div>
-                    <div class="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                      Base: ${escapeHtml(activeMargin.scope)} · s/ IVA ${formatKzNumber(activeMargin.data.coveredNetRevenue)} Kz
-                    </div>
-                  </div>
-                  <div class="pt-2 border-t border-slate-100 text-[11px] font-mono tabular-nums truncate ${
-                    activeMargin.data.costCoveragePct < 100 ? 'text-amber-700' : 'text-slate-500'
-                  }">
-                    ${
-                      activeMargin.data.costCoveragePct < 100
-                        ? `Custo definido em ${formatKzNumber(activeMargin.data.costCoveragePct)}% das vendas`
-                        : 'Cobertura de custo 100% nas linhas'
-                    }
-                  </div>`
-                : `<div>
-                    <div class="text-base font-bold text-slate-500">Sem custo definido</div>
-                    <div class="mt-0.5 text-[11px] text-slate-500">Registe o preço de custo nos artigos ou compras.</div>
-                  </div>
-                  <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-400">Base pronta para cálculo automático</div>`
-          }
-        </div>
       </div>
 
-      <!-- Linha 2: 3 Respostas Operacionais (Mais Vendidos, Stock a Acabar, Diferença de Caixa) -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        <!-- 4. Quais são os produtos mais vendidos? -->
+      <!-- Linha 2: 2 Listas Operacionais de Produtos (4, 5) -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <!-- 4. Produtos mais vendidos -->
         <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2.5">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-semibold text-slate-700">4. Produtos mais vendidos</span>
@@ -286,7 +236,7 @@ export function renderFinancialIntelligenceGrid(
                       (item, idx) => `
                         <div class="py-1.5 flex items-center justify-between gap-2 text-xs">
                           <div class="min-w-0 flex items-center gap-2">
-                            <span class="text-[11px] font-mono tabular-nums text-slate-400 w-4 shrink-0">${idx + 1}.</span>
+                            <span class="text-[11px] font-mono tabular-nums text-slate-500 w-4 shrink-0">${idx + 1}.</span>
                             <span class="font-medium text-slate-800 truncate">${escapeHtml(item.name)}</span>
                           </div>
                           <div class="text-right font-mono tabular-nums shrink-0">
@@ -318,14 +268,14 @@ export function renderFinancialIntelligenceGrid(
           </div>
           ${
             snap.lowStock.restricted
-              ? `<div class="py-4 text-xs text-slate-400">Gestão de stock não autorizada para este operador.</div>`
+              ? `<div class="py-4 text-xs text-slate-500">Gestão de stock não autorizada para este operador.</div>`
               : snap.lowStock.trackedCount === 0
                 ? `<div class="py-4 text-xs text-slate-500">Nenhum artigo com controlo de stock activo.</div>`
                 : snap.lowStock.urgentItems.length === 0
                   ? `<div class="py-4 text-xs text-emerald-700 font-medium">Stock saudável nos ${snap.lowStock.trackedCount} artigo(s) controlados.</div>`
                   : `<div class="space-y-1.5">
                       <div class="text-[11px] font-mono tabular-nums text-slate-500">
-                        ${snap.lowStock.outOfStockCount} esgotado(s) · ${snap.lowStock.lowStockCount} em mínimo
+                        ${snap.lowStock.outOfStockCount} esgotado(s) · ${snap.lowStock.lowStockCount} no mínimo
                       </div>
                       <div class="divide-y divide-slate-100">
                         ${snap.lowStock.urgentItems
@@ -337,7 +287,7 @@ export function renderFinancialIntelligenceGrid(
                                 <span class="font-mono tabular-nums text-[11px] shrink-0 ${
                                   st.isOutOfStock ? 'text-red-700 font-bold' : 'text-amber-700 font-semibold'
                                 }">
-                                  ${st.isOutOfStock ? 'Esgotado (0)' : `${formatKzNumber(st.stockQty)} / min ${formatKzNumber(st.minStockQty)} ${escapeHtml(st.unit)}`}
+                                  ${st.isOutOfStock ? 'Esgotado (0)' : `${formatKzNumber(st.stockQty)} / mínimo ${formatKzNumber(st.minStockQty)} ${escapeHtml(st.unit)}`}
                                 </span>
                               </div>
                             `
@@ -347,8 +297,61 @@ export function renderFinancialIntelligenceGrid(
                     </div>`
           }
         </div>
+      </div>
 
-        <!-- 7. Qual foi a diferença entre o dinheiro esperado e o dinheiro contado? -->
+      <!-- Linha 3: Rentabilidade e Conferência de Caixa (6, 7) -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <!-- 6. Qual é a minha margem estimada? (RBAC estrito) -->
+        <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
+          <div class="flex items-start justify-between gap-2">
+            <span class="text-xs font-semibold text-slate-700">6. Qual é a minha margem estimada?</span>
+            ${
+              !snap.estimatedMargin.restricted && opts.canAccessFinance
+                ? `<button
+                    type="button"
+                    data-action="intel-go-margins"
+                    class="text-[11px] font-medium text-blue-600 hover:underline whitespace-nowrap shrink-0"
+                  >Detalhes →</button>`
+                : ''
+            }
+          </div>
+          ${
+            snap.estimatedMargin.restricted
+              ? `<div>
+                  <div class="text-sm font-semibold text-slate-500">Protegido por perfil</div>
+                  <div class="mt-0.5 text-[11px] text-slate-500">Custos e margens ocultos para este operador.</div>
+                </div>
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500">Acesso reservado à gestão</div>`
+              : activeMargin && activeMargin.data.estimatedMarginPct !== null
+                ? `<div>
+                    <div class="text-xl font-bold font-mono tabular-nums tracking-tight ${
+                      activeMargin.data.estimatedProfitKz >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }">
+                      ${formatKzNumber(activeMargin.data.estimatedMarginPct)}%
+                      <span class="text-xs font-semibold text-slate-600">(${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz)</span>
+                    </div>
+                    <div class="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
+                      Base: ${escapeHtml(activeMargin.scope)} · sem IVA ${formatKzNumber(activeMargin.data.coveredNetRevenue)} Kz
+                    </div>
+                  </div>
+                  <div class="pt-2 border-t border-slate-100 text-[11px] font-mono tabular-nums truncate ${
+                    activeMargin.data.costCoveragePct < 100 ? 'text-amber-700' : 'text-slate-500'
+                  }">
+                    ${
+                      activeMargin.data.costCoveragePct < 100
+                        ? `Custo definido em ${formatKzNumber(activeMargin.data.costCoveragePct)}% das vendas`
+                        : 'Cobertura de custo 100% nos artigos vendidos'
+                    }
+                  </div>`
+                : `<div>
+                    <div class="text-base font-bold text-slate-600">Sem custo definido</div>
+                    <div class="mt-0.5 text-[11px] text-slate-500">Registe o preço de custo nos artigos ou compras.</div>
+                  </div>
+                  <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-500">Base pronta para cálculo automático</div>`
+          }
+        </div>
+
+        <!-- 7. Esperado vs. Contado (Caixa) -->
         <div class="p-3.5 rounded-lg border border-slate-200 bg-white flex flex-col justify-between gap-2">
           <div class="flex items-start justify-between gap-2">
             <span class="text-xs font-semibold text-slate-700">7. Esperado vs. Contado (Caixa)</span>
@@ -365,7 +368,7 @@ export function renderFinancialIntelligenceGrid(
           </div>
           ${
             snap.cashDifference.restricted
-              ? `<div class="py-4 text-xs text-slate-400">Conferência de gaveta visível apenas para perfil de caixa autorizado.</div>`
+              ? `<div class="py-4 text-xs text-slate-500">Conferência de gaveta visível apenas para perfil de caixa autorizado.</div>`
               : `<div>
                   <div class="text-lg font-bold font-mono tabular-nums ${primaryCashHeadline.toneClassLight}">
                     ${escapeHtml(primaryCashHeadline.valueText)}
@@ -432,7 +435,7 @@ export function renderFinancialIntelligenceModal(
                     class="h-8 px-3 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     ${ICONS.whatsapp}
-                    <span>Enviar Resumo (WA)</span>
+                    <span>Enviar Resumo (WhatsApp)</span>
                   </button>`
                 : ''
             }
@@ -473,13 +476,13 @@ export function renderMobileFinancialIntelligenceSection(
 ): string {
   const topList =
     snap.topProducts.today.length > 0 ? snap.topProducts.today : snap.topProducts.last30Days;
-  const topScope = snap.topProducts.today.length > 0 ? 'Hoje' : '30 dias';
+  const topScope = snap.topProducts.today.length > 0 ? 'Hoje' : 'Últimos 30 dias';
 
   const activeMargin =
     snap.estimatedMargin.today && snap.estimatedMargin.today.totalLinesCount > 0
       ? { scope: 'Hoje', data: snap.estimatedMargin.today }
       : snap.estimatedMargin.last30Days
-        ? { scope: '30d', data: snap.estimatedMargin.last30Days }
+        ? { scope: 'Últimos 30 dias', data: snap.estimatedMargin.last30Days }
         : null;
 
   const varianceTarget =
@@ -496,7 +499,7 @@ export function renderMobileFinancialIntelligenceSection(
             <span class="text-blue-400">${ICONS.trendingUp}</span>
             <span>Pulso Financeiro</span>
           </h3>
-          <span class="text-[11px] text-slate-400 block">Respostas imediatas sem sair do telemóvel</span>
+          <span class="text-[11px] text-slate-300 block">Respostas imediatas no telemóvel</span>
         </div>
         ${
           opts.canShareDailyWhatsApp
@@ -507,70 +510,53 @@ export function renderMobileFinancialIntelligenceSection(
                 class="min-h-[44px] px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-700/60 text-emerald-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-colors whitespace-nowrap shrink-0"
               >
                 ${ICONS.whatsapp}
-                <span>Resumo WA</span>
+                <span>WhatsApp</span>
               </button>`
             : ''
         }
       </div>
 
-      <!-- 1 & 2: Vendas vs Recebido Efectivo -->
+      <!-- 1 e 2: Quanto vendi hoje e quanto recebi efectivamente -->
       <div class="grid grid-cols-2 gap-2.5">
         <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-          <span class="text-[11px] text-slate-400 block">1. Vendi hoje</span>
+          <span class="text-[11px] text-slate-300 block">1. Quanto vendi hoje?</span>
           <span class="text-sm font-bold text-white font-mono tabular-nums block mt-0.5">${formatKzNumber(snap.soldToday.grossTotal)} Kz</span>
-          <span class="text-[10px] text-slate-400 font-mono tabular-nums block mt-0.5">${snap.soldToday.docCount} doc(s) · Méd. ${formatKzNumber(snap.soldToday.averageTicket)}</span>
+          <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5">${snap.soldToday.docCount} ${snap.soldToday.docCount === 1 ? 'venda' : 'vendas'} · Média ${formatKzNumber(snap.soldToday.averageTicket)}</span>
         </div>
         <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-          <span class="text-[11px] text-slate-400 block">2. Recebi de facto</span>
+          <span class="text-[11px] text-slate-300 block">2. Recebi efectivamente</span>
           <span class="text-sm font-bold text-emerald-400 font-mono tabular-nums block mt-0.5">${formatKzNumber(snap.collectedToday.totalReceived)} Kz</span>
-          <span class="text-[10px] text-slate-400 font-mono tabular-nums block mt-0.5 truncate">Din ${formatKzNumber(snap.collectedToday.byMethod.Dinheiro)} · MCX ${formatKzNumber(snap.collectedToday.byMethod.Multicaixa)}</span>
+          <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5 truncate">Dinheiro ${formatKzNumber(snap.collectedToday.byMethod.Dinheiro)} · Multicaixa ${formatKzNumber(snap.collectedToday.byMethod.Multicaixa)}</span>
         </div>
       </div>
 
-      <!-- 3 & 6: Por Receber & Margem Estimada -->
-      <div class="grid grid-cols-2 gap-2.5">
-        ${
-          snap.receivables.restricted
-            ? `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-                <span class="text-[11px] text-slate-400 block">3. Por receber</span>
-                <span class="text-xs font-medium text-slate-500 block mt-1">Acesso restrito</span>
-              </div>`
-            : `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-                <span class="text-[11px] text-slate-400 block">3. Por receber</span>
+      <!-- 3: Quanto tenho por receber? -->
+      ${
+        snap.receivables.restricted
+          ? `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
+              <span class="text-[11px] text-slate-300 block">3. Quanto tenho por receber?</span>
+              <span class="text-xs font-medium text-slate-400 block mt-1">Acesso restrito</span>
+            </div>`
+          : `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <span class="text-[11px] text-slate-300 block">3. Quanto tenho por receber?</span>
                 <span class="text-sm font-bold font-mono tabular-nums block mt-0.5 ${
                   snap.receivables.totalDue > 0 ? 'text-amber-400' : 'text-slate-200'
                 }">${formatKzNumber(snap.receivables.totalDue)} Kz</span>
-                <span class="text-[10px] text-slate-400 font-mono tabular-nums block mt-0.5">${snap.receivables.customerCount} cliente(s) · ${snap.receivables.overdueCount} venc.</span>
-              </div>`
-        }
+              </div>
+              <span class="text-[11px] text-slate-400 font-mono tabular-nums text-right shrink-0">${snap.receivables.customerCount} ${snap.receivables.customerCount === 1 ? 'cliente' : 'clientes'} · ${snap.receivables.overdueCount} em atraso</span>
+            </div>`
+      }
 
-        ${
-          snap.estimatedMargin.restricted
-            ? `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-                <span class="text-[11px] text-slate-400 block">6. Margem estimada</span>
-                <span class="text-xs font-medium text-slate-500 block mt-1">Perfil protegido</span>
-              </div>`
-            : `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-                <span class="text-[11px] text-slate-400 block">6. Margem estimada</span>
-                ${
-                  activeMargin && activeMargin.data.estimatedMarginPct !== null
-                    ? `<span class="text-sm font-bold text-emerald-400 font-mono tabular-nums block mt-0.5">${formatKzNumber(activeMargin.data.estimatedMarginPct)}%</span>
-                       <span class="text-[10px] text-slate-400 font-mono tabular-nums block mt-0.5 truncate">${activeMargin.scope} · ${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz</span>`
-                    : `<span class="text-xs font-medium text-slate-400 block mt-1">Sem custo registado</span>`
-                }
-              </div>`
-        }
-      </div>
-
-      <!-- 4, 5 e 7 em linhas compactas de leitura rápida -->
+      <!-- 4, 5, 6 e 7 em ordem sequencial estrita -->
       <div class="divide-y divide-slate-800/80 border-t border-slate-800/80 text-xs">
-        <!-- 4. Mais vendidos -->
+        <!-- 4. Produtos mais vendidos -->
         <div class="py-2 flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <span class="text-[11px] text-slate-400 block">4. Mais vendidos (${escapeHtml(topScope)})</span>
+            <span class="text-[11px] text-slate-300 block">4. Produtos mais vendidos (${escapeHtml(topScope)})</span>
             ${
               topList.length === 0
-                ? `<span class="text-slate-500 text-xs">Sem vendas ainda</span>`
+                ? `<span class="text-slate-400 text-xs">Sem vendas ainda</span>`
                 : `<span class="text-slate-100 font-medium block truncate">${topList
                     .slice(0, 2)
                     .map((i) => `${escapeHtml(i.name)} (${formatKzNumber(i.qty)})`)
@@ -579,16 +565,16 @@ export function renderMobileFinancialIntelligenceSection(
           </div>
         </div>
 
-        <!-- 5. Stock a acabar -->
+        <!-- 5. Quais estão a acabar? -->
         ${
           snap.lowStock.restricted
             ? ''
             : `<div class="py-2 flex items-center justify-between gap-2">
                 <div class="min-w-0">
-                  <span class="text-[11px] text-slate-400 block">5. Stock a acabar</span>
+                  <span class="text-[11px] text-slate-300 block">5. Quais estão a acabar?</span>
                   ${
                     snap.lowStock.urgentItems.length === 0
-                      ? `<span class="text-emerald-400 font-medium text-xs">Sem alertas de ruptura</span>`
+                      ? `<span class="text-emerald-400 font-medium text-xs">Stock saudável</span>`
                       : `<span class="text-amber-300 font-medium block truncate">${snap.lowStock.urgentItems
                           .slice(0, 2)
                           .map((s) => `${escapeHtml(s.name)} (${formatKzNumber(s.stockQty)})`)
@@ -607,15 +593,32 @@ export function renderMobileFinancialIntelligenceSection(
               </div>`
         }
 
-        <!-- 7. Diferença de caixa -->
+        <!-- 6. Margem estimada -->
+        ${
+          snap.estimatedMargin.restricted
+            ? `<div class="py-2">
+                <span class="text-[11px] text-slate-300 block">6. Margem estimada</span>
+                <span class="text-xs font-medium text-slate-400 block mt-0.5">Protegido para este operador</span>
+              </div>`
+            : `<div class="py-2 flex items-center justify-between gap-2">
+                <span class="text-[11px] text-slate-300">6. Margem estimada</span>
+                ${
+                  activeMargin && activeMargin.data.estimatedMarginPct !== null
+                    ? `<span class="text-xs font-bold text-emerald-400 font-mono tabular-nums">${formatKzNumber(activeMargin.data.estimatedMarginPct)}% (${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz)</span>`
+                    : `<span class="text-xs font-medium text-slate-400">Sem custo registado</span>`
+                }
+              </div>`
+        }
+
+        <!-- 7. Esperado vs. Contado (Caixa) -->
         ${
           snap.cashDifference.restricted
             ? ''
             : `<div class="pt-2 flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <span class="text-[11px] text-slate-400 block">7. Esperado vs. Contado (Caixa)</span>
+                  <span class="text-[11px] text-slate-300 block">7. Esperado vs. Contado (Caixa)</span>
                   <span class="font-bold font-mono tabular-nums ${cashHeadline.toneClassDark}">${escapeHtml(cashHeadline.valueText)}</span>
-                  <span class="text-[10px] text-slate-400 font-mono tabular-nums block mt-0.5">${escapeHtml(cashHeadline.detailText)}</span>
+                  <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5">${escapeHtml(cashHeadline.detailText)}</span>
                 </div>
               </div>`
         }

@@ -55,6 +55,26 @@
   }
 }
 
+/* Foco visível de alto contraste na navegação por teclado (Tab) para tema claro e escuro */
+:where(a, button, summary, [role="button"], [tabindex]:not(input):not(select):not(textarea)):focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.sila-bg-grid-dark :where(a, button, summary, [role="button"], [tabindex]:not(input):not(select):not(textarea)):focus-visible,
+.sila-shell-bar :where(a, button, summary, [role="button"], [tabindex]:not(input):not(select):not(textarea)):focus-visible {
+  outline-color: #60a5fa;
+}
+
+:where(input, select, textarea):focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.45);
+  outline-offset: 1px;
+}
+
+.sila-bg-grid-dark :where(input, select, textarea):focus-visible {
+  outline-color: rgba(96, 165, 250, 0.75);
+}
+
 /* Fallbacks à prova de minificação para browsers Windows 7 (Chrome 79–107 / Firefox ESR) */
 @supports not (height: 100dvh) {
   .h-dvh {

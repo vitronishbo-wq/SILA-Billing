@@ -102,10 +102,10 @@ export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
         data-value="list"
         aria-pressed="${mode === 'list' ? 'true' : 'false'}"
         title="Lista compacta (rato / estilo Excel)"
-        class="h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+        class="h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
           mode === 'list'
             ? 'bg-white text-slate-900 shadow-xs'
-            : 'text-slate-500 hover:text-slate-900'
+            : 'text-slate-600 hover:text-slate-900'
         }"
       >${ICONS.listRows}<span class="hidden sm:inline">Lista</span></button>
       <button
@@ -114,10 +114,10 @@ export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
         data-value="touch"
         aria-pressed="${mode === 'touch' ? 'true' : 'false'}"
         title="Grelha tátil (Touch)"
-        class="h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+        class="h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
           mode === 'touch'
             ? 'bg-white text-slate-900 shadow-xs'
-            : 'text-slate-500 hover:text-slate-900'
+            : 'text-slate-600 hover:text-slate-900'
         }"
       >${ICONS.gridCards}<span class="hidden sm:inline">Touch</span></button>
     </div>
@@ -133,27 +133,27 @@ function renderCardStockMeta(prod: Product): string {
   const qty = prod.stockQty ?? 0;
   const minQty = prod.minStockQty ?? 0;
   if (qty <= 0) {
-    return `<span class="text-[10px] font-mono tabular-nums text-red-600 font-semibold shrink-0">Sem stock (0)</span>`;
+    return `<span class="text-[11px] font-mono tabular-nums text-red-700 font-semibold shrink-0">Sem stock (0)</span>`;
   }
   if (qty <= minQty) {
-    return `<span class="text-[10px] font-mono tabular-nums text-amber-700 font-medium shrink-0">Baixo · ${qty} ${escapeHtml(prod.unit)}</span>`;
+    return `<span class="text-[11px] font-mono tabular-nums text-amber-800 font-medium shrink-0">Baixo · ${qty} ${escapeHtml(prod.unit)}</span>`;
   }
-  return `<span class="text-[10px] font-mono tabular-nums text-slate-500 shrink-0">Stock: ${qty} ${escapeHtml(prod.unit)}</span>`;
+  return `<span class="text-[11px] font-mono tabular-nums text-slate-600 shrink-0">Stock: ${qty} ${escapeHtml(prod.unit)}</span>`;
 }
 
 function renderListStockCell(prod: Product): string {
   if (!prod.trackStock) {
-    return `<span class="text-[11px] font-mono text-slate-300">—</span>`;
+    return `<span class="text-[11px] font-mono text-slate-500">—</span>`;
   }
   const qty = prod.stockQty ?? 0;
   const minQty = prod.minStockQty ?? 0;
   if (qty <= 0) {
-    return `<span class="text-[11px] font-mono tabular-nums text-red-600 font-semibold">0 ${escapeHtml(prod.unit)}</span>`;
+    return `<span class="text-[11px] font-mono tabular-nums text-red-700 font-semibold">0 ${escapeHtml(prod.unit)}</span>`;
   }
   if (qty <= minQty) {
-    return `<span class="text-[11px] font-mono tabular-nums text-amber-700 font-medium">${qty} ${escapeHtml(prod.unit)}</span>`;
+    return `<span class="text-[11px] font-mono tabular-nums text-amber-800 font-medium">${qty} ${escapeHtml(prod.unit)}</span>`;
   }
-  return `<span class="text-[11px] font-mono tabular-nums text-slate-600">${qty} ${escapeHtml(prod.unit)}</span>`;
+  return `<span class="text-[11px] font-mono tabular-nums text-slate-700">${qty} ${escapeHtml(prod.unit)}</span>`;
 }
 
 export function renderCatalogProductCollection(params: {
@@ -188,9 +188,9 @@ export function renderCatalogProductCollection(params: {
                       : 'bg-white border-slate-200 hover:border-blue-600'
                 }"
               >
-                <div class="flex items-center justify-between gap-1.5 w-full text-[10px] text-slate-400">
+                <div class="flex items-center justify-between gap-1.5 w-full text-[11px] text-slate-600">
                   <span class="font-mono truncate">${escapeHtml(prod.code)} · ${escapeHtml(prod.category || 'Geral')}</span>
-                  ${isSuggestion ? renderCardStockMeta(prod) : `<span class="tabular-nums shrink-0 text-slate-500">${formatCatalogIvaLabel(prod.ivaRate)}</span>`}
+                  ${isSuggestion ? renderCardStockMeta(prod) : `<span class="tabular-nums shrink-0 text-slate-600">${formatCatalogIvaLabel(prod.ivaRate)}</span>`}
                 </div>
                 <div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug my-1">${escapeHtml(prod.name)}</div>
                 <div class="space-y-1 w-full pt-1 border-t border-slate-100">
@@ -217,7 +217,7 @@ export function renderCatalogProductCollection(params: {
 
   return `
     <div class="@container border border-slate-200 rounded-lg bg-white divide-y divide-slate-200/80 overflow-hidden">
-      <div class="bg-slate-50 px-2.5 py-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 select-none">
+      <div class="bg-slate-50 px-2.5 py-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600 select-none">
         <span class="hidden @md:block w-20 shrink-0">Código</span>
         <span class="flex-1 min-w-0">Artigo</span>
         ${showStockColumn ? `<span class="hidden @sm:block w-20 text-right shrink-0">Stock</span>` : ''}
@@ -243,12 +243,12 @@ export function renderCatalogProductCollection(params: {
               data-id="${escapeHtml(prod.id)}"
               title="${escapeHtml(titleText)}"
               ${isSuspended ? 'disabled' : ''}
-              class="w-full text-left px-2.5 py-1.5 min-h-[30px] flex items-center gap-2 transition-colors active:bg-blue-100/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 disabled:opacity-50 disabled:pointer-events-none ${rowTone}"
+              class="w-full text-left px-2.5 py-2 min-h-[30px] flex items-center gap-2 transition-colors active:bg-blue-100/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 disabled:opacity-50 disabled:pointer-events-none ${rowTone}"
             >
-              <span class="hidden @md:block w-20 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums truncate">${escapeHtml(prod.code)}</span>
+              <span class="hidden @md:block w-20 shrink-0 font-mono text-[11px] text-slate-600 tabular-nums truncate">${escapeHtml(prod.code)}</span>
               <span class="flex-1 min-w-0">
                 <span class="block text-xs font-medium text-slate-900 leading-snug line-clamp-2 @sm:line-clamp-1">${escapeHtml(prod.name)}</span>
-                <span class="flex flex-wrap items-center gap-x-1.5 text-[10px] text-slate-400 font-mono @md:hidden mt-0.5 leading-tight">
+                <span class="flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-600 font-mono @md:hidden mt-0.5 leading-tight">
                   <span class="truncate">${escapeHtml(prod.code)}</span>
                   <span aria-hidden="true">·</span>
                   <span>${ivaLabel}</span>
@@ -264,7 +264,7 @@ export function renderCatalogProductCollection(params: {
                   ? `<span class="hidden @sm:block w-20 text-right shrink-0 truncate">${renderListStockCell(prod)}</span>`
                   : ''
               }
-              <span class="hidden @lg:block w-12 text-center shrink-0 text-[11px] font-mono tabular-nums text-slate-500">${ivaLabel}</span>
+              <span class="hidden @lg:block w-12 text-center shrink-0 text-[11px] font-mono tabular-nums text-slate-600">${ivaLabel}</span>
               <span class="w-24 @sm:w-28 text-right shrink-0 font-mono tabular-nums whitespace-nowrap flex items-center justify-end gap-1">
                 <span class="text-xs font-semibold text-slate-900">${formatKzNumber(prod.price)} Kz</span>
                 ${

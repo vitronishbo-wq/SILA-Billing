@@ -97,6 +97,22 @@ import {
 } from '../../frontend/ui/multicompanyModals.ts';
 import { renderTerminalLockScreen } from '../../frontend/ui/rbacViews.ts';
 import {
+  buildContextualHelpSpeechScript,
+  buildFirstUseSpeechScript,
+  FIRST_SALE_GUIDE_DISMISSED_KEY,
+  readFirstSaleGuideDismissed,
+  renderContextualHelpModal,
+  renderFirstUseGuidanceStrip,
+  writeFirstSaleGuideDismissed,
+} from '../../frontend/ui/contextualHelpView.ts';
+import {
+  detectVoiceGuidanceCapability,
+  normalizeSpokenPortuguese,
+  selectPreferredPortugueseVoice,
+  speakPortugueseGuidance,
+  stopVoiceGuidance,
+} from '../../frontend/ui/voiceGuidance.ts';
+import {
   CATALOG_VIEW_MODE_STORAGE_KEY,
   readCatalogViewModePreference,
   renderCatalogProductCollection,
@@ -127,6 +143,7 @@ import { buildFinancialIntelligenceSnapshot } from './financialIntelligence.ts';
 import {
   renderFinancialIntelligenceGrid,
   renderFinancialIntelligenceModal,
+  renderMobileFinancialIntelligenceSection,
 } from '../../frontend/ui/financialIntelligenceView.ts';
 import {
   applyStagedCustomerImportBatch,
@@ -3359,6 +3376,40 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       'Modal Pulso Financeiro deve apresentar as 7 perguntas com os valores reais formatados'
     );
 
+    const pulseOrderIndexes = [
+      ownerModalHtml.indexOf('1. Quanto vendi hoje?'),
+      ownerModalHtml.indexOf('2. Quanto recebi efectivamente?'),
+      ownerModalHtml.indexOf('3. Quanto tenho por receber?'),
+      ownerModalHtml.indexOf('4. Produtos mais vendidos'),
+      ownerModalHtml.indexOf('5. Quais estão a acabar?'),
+      ownerModalHtml.indexOf('6. Qual é a minha margem estimada?'),
+      ownerModalHtml.indexOf('7. Esperado vs. Contado (Caixa)'),
+    ];
+    assert(
+      pulseOrderIndexes.every((idx, i) => idx >= 0 && (i === 0 || idx > pulseOrderIndexes[i - 1]!)),
+      'Pulso Financeiro Desktop deve manter ordem sequencial estrita 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7'
+    );
+
+    const mobilePulseHtml = renderMobileFinancialIntelligenceSection(ownerSnap, {
+      canAccessProducts: true,
+      canShareDailyWhatsApp: true,
+    });
+    const mobileOrderIndexes = [
+      mobilePulseHtml.indexOf('1. Quanto vendi hoje?'),
+      mobilePulseHtml.indexOf('2. Recebi efectivamente'),
+      mobilePulseHtml.indexOf('3. Quanto tenho por receber?'),
+      mobilePulseHtml.indexOf('4. Produtos mais vendidos'),
+      mobilePulseHtml.indexOf('5. Quais estão a acabar?'),
+      mobilePulseHtml.indexOf('6. Margem estimada'),
+      mobilePulseHtml.indexOf('7. Esperado vs. Contado (Caixa)'),
+    ];
+    assert(
+      mobileOrderIndexes.every((idx, i) => idx >= 0 && (i === 0 || idx > mobileOrderIndexes[i - 1]!)) &&
+        !mobilePulseHtml.includes('Resumo WA') &&
+        !mobilePulseHtml.includes('MCX'),
+      'Pulso Financeiro Mobile deve seguir ordem 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 sem abreviaturas opacas'
+    );
+
     const cashierGridHtml = renderFinancialIntelligenceGrid(cashierSnap, {
       companyName: 'Jaimona Teste',
       canAccessCash: true,
@@ -4533,6 +4584,347 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         forksBefore[0]?.type === 'HASH_CHAIN_FORK' &&
         forksAfter.length === 0,
       'detectHashChainForks deve detetar ramificação enquanto ambos apontavam ao mesmo hash e limpar após encadear 000003'
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // 24. AUDITORIA UX FASE 3: ORIENTAÇÃO INICIAL OPCIONAL, AJUDA CONTEXTUAL & ESTADOS VAZIOS
+  // -------------------------------------------------------------------------
+  await test('5.24 UX Fase 3: orientação inicial opcional, ajuda contextual sem bibliotecas externas e recuperação de estados vazios', () => {
+    const storeMap = new Map<string, string>();
+    const memStore = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+    };
+    assert(readFirstSaleGuideDismissed(memStore) === false, 'Por omissão, orientação de 1.ª venda deve iniciar activa');
+    writeFirstSaleGuideDismissed(true, memStore);
+    assert(
+      storeMap.get(FIRST_SALE_GUIDE_DISMISSED_KEY) === '1' && readFirstSaleGuideDismissed(memStore) === true,
+      'Dispensa do guia deve persistir em armazenamento local'
+    );
+
+    const desktopStrip = renderFirstUseGuidanceStrip({
+      context: 'DESKTOP_POS',
+      productsCount: 3,
+      invoicesCount: 0,
+      dismissed: false,
+      canManageCatalog: true,
+    });
+    assert(
+      desktopStrip.includes('Primeira venda em 3 passos') &&
+        desktopStrip.includes('data-action="dismiss-first-sale-guide"') &&
+        desktopStrip.includes('data-action="open-contextual-help"'),
+      'Orientação POS deve apresentar passos claros e botões de ajuda/dispensa'
+    );
+
+    assert(
+      renderFirstUseGuidanceStrip({
+        context: 'DESKTOP_POS',
+        productsCount: 3,
+        invoicesCount: 1,
+        dismissed: false,
+      }) === '',
+      'Orientação inicial deve desaparecer automaticamente após a 1.ª venda'
+    );
+    assert(
+      renderFirstUseGuidanceStrip({
+        context: 'MOBILE_HOME',
+        productsCount: 3,
+        invoicesCount: 0,
+        dismissed: true,
+      }) === '',
+      'Orientação inicial não deve aparecer depois de dispensada'
+    );
+
+    const helpDesktopPos = renderContextualHelpModal({
+      contextKey: 'NEW_POS',
+      isOnline: false,
+      invoicesCount: 0,
+      productsCount: 2,
+      firstSaleGuideDismissed: true,
+      isDesktop: true,
+    });
+    assert(
+      helpDesktopPos.includes('Ajuda · Fazer uma venda (POS e A4)') &&
+        helpDesktopPos.includes('Sem internet neste momento') &&
+        helpDesktopPos.includes('F4 ou Ctrl+Enter') &&
+        helpDesktopPos.includes('data-action="reset-first-sale-guide"') &&
+        helpDesktopPos.includes('data-action="close-contextual-help"'),
+      'Modal de ajuda contextual Desktop POS deve incluir passos, estado offline, atalhos e reativação do guia'
+    );
+
+    const helpMobileMore = renderContextualHelpModal({
+      contextKey: 'DOCS',
+      isOnline: true,
+      invoicesCount: 5,
+      productsCount: 2,
+      firstSaleGuideDismissed: false,
+      isDesktop: false,
+    });
+    assert(
+      helpMobileMore.includes('Ajuda · Documentos emitidos e reimpressão') &&
+        !helpMobileMore.includes('Atalhos rápidos de teclado'),
+      'Ajuda contextual Mobile não deve mostrar secção de atalhos de teclado'
+    );
+
+    const mobileEmptyHome = renderMobileOperationalView({
+      activeCompany: {
+        id: 'comp_ux_3',
+        ownerUid: 'u1',
+        ownerEmail: 'ux@sila.ao',
+        normalizedNif: '5003069940',
+        profile: JAIMONA_COMPANY,
+        status: 'active',
+        plan: {
+          planTier: 'FREE',
+          commercialActive: true,
+          maxUsers: null,
+          maxInvoicesPerMonth: null,
+          updatedAtIso: '2026-11-29T10:00:00.000Z',
+        },
+        baseSequence: 0,
+        allowManagerCancel: false,
+        synced: false,
+        createdAtIso: '2026-11-29T10:00:00.000Z',
+        updatedAtIso: '2026-11-29T10:00:00.000Z',
+      },
+      settings: {
+        companyId: 'comp_ux_3',
+        company: JAIMONA_COMPANY,
+        defaultCashier: '01',
+        defaultOperator: '001',
+        defaultFormat: 'POS',
+        defaultDocType: 'FR',
+        defaultNotes: '',
+        autoPrintOnEmit: false,
+        hidePromotionalFooter: false,
+        allowCashierPriceEdit: false,
+        updatedAtIso: '2026-11-29T10:00:00.000Z',
+      },
+      companyMasterDraftProfile: null,
+      companyMasterDraftSettings: null,
+      companyMasterSection: 'ALL',
+      companySeries: [],
+      canManageCompanySettings: true,
+      companyFormError: null,
+      companyFormSavedNotice: false,
+      showRequestAgtSeriesForm: false,
+      confirmFinalizeSeriesId: null,
+      agtSeriesErrorMessage: null,
+      agtSeriesSuccessMessage: null,
+      showEstablishmentForm: false,
+      editingEstablishment: null,
+      establishmentError: null,
+      showWarehouseForm: false,
+      editingWarehouse: null,
+      warehouseError: null,
+      isOnline: false,
+      user: null,
+      mobileTab: 'HOME',
+      mobileCheckoutStep: 'CART',
+      cart: [],
+      products: [],
+      customers: [],
+      invoices: [],
+      selectedCustomerId: '999999999',
+      docType: 'FR',
+      paymentMethod: 'Dinheiro',
+      amountReceivedInput: '',
+      mobileSearchQuery: '',
+      mobileProductSearchInput: '',
+      lastEmittedInvoice: null,
+      showQuickProductModal: false,
+      showQuickCustomerModal: false,
+      showQuickCompanyModal: false,
+      showCustomerPickerModal: false,
+      editingMobileProduct: null,
+      editingCustomer: null,
+      editingCustomerCreditLimitInput: '',
+      showCustomerAdvancedFields: false,
+      mobileCustomerModalMode: 'QUICK',
+      canEditExistingCustomers: false,
+      quickCustomerDraft: {
+        name: '',
+        nif: '',
+        phone: '',
+        address: '',
+        locality: 'Luanda',
+      },
+      operator: '001',
+      canSellPos: true,
+      canViewProducts: true,
+      canManageProducts: true,
+      canViewCustomers: true,
+      canViewDocs: true,
+      firstSaleGuideDismissed: false,
+    });
+    assert(
+      mobileEmptyHome.includes('data-action="open-contextual-help"') &&
+        mobileEmptyHome.includes('registe ou importe os seus artigos antes da primeira venda'),
+      'Home mobile sem artigos deve apresentar botão de ajuda contextual e orientação inicial'
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // 25. AUDITORIA UX FASE 4: INSTRUÇÕES DE VOZ OPCIONAIS OFFLINE SEM AUTOPLAY
+  // -------------------------------------------------------------------------
+  await test('5.25 UX Fase 4: instruções de voz opcionais offline, sem reprodução automática nem dependência de rede', () => {
+    const noSupport = detectVoiceGuidanceCapability({});
+    assert(
+      noSupport.supported === false && noSupport.offlineLocalPortugueseReady === false,
+      'Ambiente sem Web Speech API deve degradar graciosamente sem erros'
+    );
+
+    const mockVoices = [
+      { lang: 'en-US', name: 'English Remote', localService: false },
+      { lang: 'pt-BR', name: 'Portuguese Cloud', localService: false },
+      { lang: 'pt-PT', name: 'Joana Local', localService: true },
+    ];
+    const preferred = selectPreferredPortugueseVoice(mockVoices);
+    assert(
+      preferred?.name === 'Joana Local' && preferred?.lang === 'pt-PT',
+      'Deve dar prioridade a voz portuguesa local (offline) em vez de voz remota'
+    );
+
+    let cancelledCount = 0;
+    let spokenUtterances: Array<{ text: string; lang: string; rate: number; voice?: unknown }> = [];
+    class MockUtterance {
+      text: string;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      voice: unknown = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    const mockEnv = {
+      speechSynthesis: {
+        getVoices: () => mockVoices,
+        cancel: () => {
+          cancelledCount += 1;
+        },
+        speak: (u: unknown) => {
+          const mu = u as MockUtterance;
+          spokenUtterances.push({ text: mu.text, lang: mu.lang, rate: mu.rate, voice: mu.voice });
+          mu.onstart?.();
+          mu.onend?.();
+        },
+      },
+      SpeechSynthesisUtterance: MockUtterance,
+    };
+
+    const readyCap = detectVoiceGuidanceCapability(mockEnv);
+    assert(
+      readyCap.supported === true &&
+        readyCap.offlineLocalPortugueseReady === true &&
+        readyCap.matchedVoiceLang === 'pt-PT',
+      'Com voz local pt-PT, deve reportar suporte offline pronto'
+    );
+
+    const firstSaleScript = buildFirstUseSpeechScript({ productsCount: 4, isDesktop: true });
+    const helpScript = buildContextualHelpSpeechScript({ contextKey: 'NEW_POS', isOnline: false });
+    assert(
+      firstSaleScript.includes('Primeira venda em três passos') &&
+        helpScript.includes('Sem internet neste momento') &&
+        normalizeSpokenPortuguese('POS · NIF 999') === 'balcão rápido. número fiscal 999',
+      'Guião falado deve usar português claro sem siglas confusas'
+    );
+
+    let started = false;
+    let ended = false;
+    const ok = speakPortugueseGuidance(
+      helpScript,
+      {
+        onStart: () => {
+          started = true;
+        },
+        onEnd: () => {
+          ended = true;
+        },
+      },
+      mockEnv
+    );
+    assert(
+      ok === true &&
+        started &&
+        ended &&
+        cancelledCount === 1 &&
+        spokenUtterances.length === 1 &&
+        spokenUtterances[0]?.lang === 'pt-PT' &&
+        spokenUtterances[0]?.rate === 0.94,
+      'Leitura sob pedido deve cancelar fila anterior, falar com ritmo 0.94 e notificar término'
+    );
+
+    stopVoiceGuidance(mockEnv);
+    assert(cancelledCount === 2, 'stopVoiceGuidance deve cancelar imediatamente qualquer fala activa');
+
+    const modalWithVoice = renderContextualHelpModal({
+      contextKey: 'NEW_POS',
+      isOnline: false,
+      invoicesCount: 0,
+      productsCount: 4,
+      firstSaleGuideDismissed: false,
+      isDesktop: true,
+      voiceCapability: readyCap,
+      isSpeakingVoice: false,
+    });
+    assert(
+      modalWithVoice.includes('data-action="speak-contextual-help"') &&
+        modalWithVoice.includes('sem reprodução automática nem dependência de rede') &&
+        !modalWithVoice.includes('autoplay'),
+      'Modal de ajuda deve expor botão manual Ouvir ajuda e zero reprodução automática'
+    );
+
+    const modalSpeaking = renderContextualHelpModal({
+      contextKey: 'NEW_POS',
+      isOnline: false,
+      invoicesCount: 0,
+      productsCount: 4,
+      firstSaleGuideDismissed: false,
+      isDesktop: true,
+      voiceCapability: readyCap,
+      isSpeakingVoice: true,
+    });
+    assert(
+      modalSpeaking.includes('data-action="stop-voice-guide"') &&
+        modalSpeaking.includes('Parar leitura'),
+      'Durante leitura activa, modal deve mostrar controlo imediato Parar leitura'
+    );
+
+    const modalNoVoice = renderContextualHelpModal({
+      contextKey: 'NEW_POS',
+      isOnline: false,
+      invoicesCount: 0,
+      productsCount: 4,
+      firstSaleGuideDismissed: false,
+      isDesktop: true,
+      voiceCapability: noSupport,
+      isSpeakingVoice: false,
+    });
+    assert(
+      !modalNoVoice.includes('data-action="speak-contextual-help"') &&
+        modalNoVoice.includes('Leitura por voz indisponível'),
+      'Quando o dispositivo não suporta síntese de voz, não deve mostrar botão enganador'
+    );
+
+    const stripWithVoice = renderFirstUseGuidanceStrip({
+      context: 'DESKTOP_POS',
+      productsCount: 4,
+      invoicesCount: 0,
+      dismissed: false,
+      voiceSupported: true,
+      isSpeakingVoice: false,
+    });
+    assert(
+      stripWithVoice.includes('data-action="speak-first-sale-guide"') &&
+        !stripWithVoice.includes('autoplay'),
+      'Faixa de 1.ª venda com voz suportada deve oferecer botão opcional Ouvir sem autoplay'
     );
   });
 
