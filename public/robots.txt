@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://silabilling.web.app/sitemap.xml

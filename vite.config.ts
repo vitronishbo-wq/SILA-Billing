@@ -55,9 +55,18 @@ export default defineConfig((): UserConfig => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/google4afa4948a781e71e\.html$/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/google4afa4948a781e71e\.html$/,
+            /^\/sitemap\.xml$/,
+            /^\/robots\.txt$/,
+          ],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/google4afa4948a781e71e.html'],
+          globIgnores: [
+            '**/google4afa4948a781e71e.html',
+            '**/sitemap.xml',
+            '**/robots.txt',
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
