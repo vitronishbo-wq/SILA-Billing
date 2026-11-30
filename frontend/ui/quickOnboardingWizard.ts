@@ -11,6 +11,7 @@ import {
   type CompanyRecord,
   type TaxRate,
 } from '../../src/core/types';
+import { ANGOLA_PROVINCES } from './companyMasterForm';
 import { ICONS } from './icons';
 
 export type QuickWizardStep =
@@ -343,12 +344,24 @@ function renderCompanyStep(props: QuickOnboardingWizardProps): string {
                   </select>
                 </div>
                 <div>
-                  <label class="block text-xs font-medium text-slate-700 mb-1">Cidade / Província</label>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Província *</label>
+                  <select
+                    name="province"
+                    required
+                    class="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 text-slate-900"
+                  >
+                    <option value="" selected disabled>Seleccionar província...</option>
+                    ${ANGOLA_PROVINCES.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Município *</label>
                   <input
-                    name="cityCountry"
+                    name="municipality"
                     type="text"
+                    required
                     maxlength="80"
-                    value="Luanda - Angola"
+                    placeholder="Ex: Huambo, Luanda, Lobito"
                     class="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -363,12 +376,12 @@ function renderCompanyStep(props: QuickOnboardingWizardProps): string {
                   />
                 </div>
                 <div>
-                  <label class="block text-xs font-medium text-slate-700 mb-1">Endereço Fiscal</label>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Endereço Fiscal (Rua / Bairro / N.º)</label>
                   <input
                     name="address"
                     type="text"
                     maxlength="160"
-                    placeholder="Rua / Bairro / Município"
+                    placeholder="Ex: Cidade Alta, Av. República, casa 5"
                     class="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                   />
                 </div>

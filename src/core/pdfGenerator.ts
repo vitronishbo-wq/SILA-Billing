@@ -5,11 +5,18 @@ import {
   formatKzNumber,
   roundKz,
 } from './billingEngine.ts';
+import { resolveDefaultExemptionCodeForCompany } from './companyValidator.ts';
 import { kwanzaToWords } from './extenso.ts';
-import { buildAgtQrCanonicalString } from './fiscalQrGenerator.ts';
+import {
+  buildAgtQrCanonicalString,
+  DEFAULT_AGT_SOFTWARE_APPROVAL,
+  SIMULATION_AGT_SOFTWARE_MARKER,
+} from './fiscalQrGenerator.ts';
+import { AGT_IVA_EXEMPTION_CODES } from './fiscalTypes.ts';
 import { computeDocumentSaftHash4 } from './saftGenerator.ts';
 import {
   formatDocumentTypeLabelPt,
+  formatIssuerAddressWithLocality,
   resolveCompanyProfileFromSnapshot,
   resolveEstablishmentLocality,
 } from './types.ts';
@@ -496,7 +503,7 @@ function drawCompanyHeaderBlock(
 
   ly -= 12;
   const locality = localityOverride || resolveEstablishmentLocality(company);
-  const fullAddr = [company.address, locality].filter(Boolean).join(' · ');
+  const fullAddr = formatIssuerAddressWithLocality(company.address, locality);
   ly = pdf.drawWrappedText(fullAddr, MARGIN_L, ly, leftMaxW, {
     font: 'F1',
     size: 8.2,
@@ -774,6 +781,10 @@ export function generateInvoicePdfBytes(
       grandTotal: invoice.grandTotal,
     },
     signatureJwsPreview: sig4,
+    softwareApprovalNumber:
+      invoice.seriesEnvironment === 'PRODUCAO'
+        ? DEFAULT_AGT_SOFTWARE_APPROVAL
+        : SIMULATION_AGT_SOFTWARE_MARKER,
     environment: invoice.seriesEnvironment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
   });
 
@@ -848,7 +859,24 @@ export function generateInvoicePdfBytes(
     drawTotalRow(`Incidência 14% (${formatKzNumber(invoice.taxBase14)}):`, `${formatKzNumber(invoice.taxAmount14)} Kz`);
   }
   if ((invoice.taxBase0 || 0) > 0) {
-    drawTotalRow('Incidência Isenta (0%):', `${formatKzNumber(invoice.taxBase0)} Kz`);
+    const firstZeroLine = invoice.lines.find((l) => Number(l.ivaRate) === 0);
+    const exCode = resolveDefaultExemptionCodeForCompany(company, firstZeroLine?.exemptionCode);
+    const exMeta = AGT_IVA_EXEMPTION_CODES[exCode];
+    const exLabel = exCode === 'M80' || exCode === 'M81' ? `${exCode}:` : `Isento — ${exCode}:`;
+    drawTotalRow(exLabel, `${formatKzNumber(invoice.taxBase0)} Kz`);
+    if (exMeta) {
+      const legalText =
+        exCode === 'M10'
+          ? 'Isento nos termos da alínea a) do n.º 1 do artigo 12.º do CIVA'
+          : `Isento nos termos: ${exMeta.legalBasis}`;
+      pdf.drawText(legalText, totBoxX + 8, ty + 2, {
+        font: 'F1',
+        size: 6.8,
+        color: [0.38, 0.43, 0.51],
+        maxWidth: totBoxW - 16,
+      });
+      ty -= 9;
+    }
   }
   drawTotalRow('Total Impostos (IVA):', `${formatKzNumber(invoice.taxTotal)} Kz`);
   pdf.drawLine(totBoxX + 6, ty + 7, MARGIN_R - 6, ty + 7, [0.78, 0.82, 0.88], 0.8);

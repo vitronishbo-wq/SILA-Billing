@@ -5,7 +5,10 @@ import {
 } from './fiscalTypes.ts';
 import {
   createDefaultEstablishmentForCompany,
+  inferAngolanProvinceFromText,
+  normalizeCompanyNif,
   validateCompanyNif,
+  VITRONIS_INSTITUTIONAL,
   type AngolaTaxRegime,
   type CompanyProfile,
   type EstablishmentRecord,
@@ -524,12 +527,22 @@ export function evaluateCompanyMasterCompleteness(
       message: nifCheck.error || 'O NIF da empresa emitente é inválido.',
     });
   } else if (/^5\d{8}$/.test(nifCheck.normalized)) {
+    const producerPrefix = normalizeCompanyNif(VITRONIS_INSTITUTIONAL.nif).slice(0, 9);
+    const sameProducerPrefix = nifCheck.normalized === producerPrefix;
     warnings.push({
       section: 'fiscal',
       field: 'nif',
       severity: 'warning',
-      message:
-        'O NIF empresarial angolano iniciado por 5 tem normalmente 10 dígitos (ex.: 5002571293). Confirme se não falta o último dígito.',
+      message: sameProducerPrefix
+        ? `O NIF ${nifCheck.normalized} tem 9 dígitos e coincide com o prefixo do NIF da produtora (${VITRONIS_INSTITUTIONAL.nif}). Confirme se não falta o último dígito ou se pertence realmente à empresa emitente.`
+        : 'O NIF empresarial angolano iniciado por 5 tem normalmente 10 dígitos (ex.: 5002571293). Confirme se não falta o último dígito.',
+    });
+  } else if (nifCheck.normalized === normalizeCompanyNif(VITRONIS_INSTITUTIONAL.nif)) {
+    warnings.push({
+      section: 'fiscal',
+      field: 'nif',
+      severity: 'warning',
+      message: `O NIF informado coincide com o NIF da produtora do software (${VITRONIS_INSTITUTIONAL.shortName}: ${VITRONIS_INSTITUTIONAL.nif}). Confirme se o NIF do contribuinte emitente está correcto.`,
     });
   }
 
@@ -622,6 +635,22 @@ export function evaluateCompanyMasterCompleteness(
       severity: 'error',
       message: 'A Província do endereço fiscal é obrigatória para emissão fiscal e SAF-T (AO).',
     });
+  } else {
+    const addrInferredProv = inferAngolanProvinceFromText(profile.address);
+    const declaredProv = String(profile.province || '').trim();
+    if (
+      addrInferredProv &&
+      declaredProv &&
+      addrInferredProv.toLowerCase() !== declaredProv.toLowerCase() &&
+      !(addrInferredProv === 'Huambo' && profile.address.toLowerCase().includes('cidade alta') && declaredProv.toLowerCase() === 'huambo')
+    ) {
+      warnings.push({
+        section: 'endereco',
+        field: 'province',
+        severity: 'warning',
+        message: `O endereço menciona "${addrInferredProv}", mas a província seleccionada é "${declaredProv}". Confirme para evitar mistura de localidades nos documentos.`,
+      });
+    }
   }
 
   // 4. Contactos Institucionais

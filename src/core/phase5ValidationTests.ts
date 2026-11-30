@@ -47,11 +47,17 @@ import {
   validateAgtTaxCompliance,
 } from './taxEngine.ts';
 import {
+  buildAgtQrCanonicalString,
+  parseAgtQrString,
+} from './fiscalQrGenerator.ts';
+import {
   buildInvoiceIssuerSnapshot,
   createDefaultEstablishmentForCompany,
+  formatIssuerAddressWithLocality,
   JAIMONA_COMPANY,
   JAIMONA_COMPANY_ID,
   resolveCompanyProfileFromSnapshot,
+  resolveEstablishmentLocality,
   VITRONIS_INSTITUTIONAL,
   type AppSettings,
   type CashMovement,
@@ -84,7 +90,10 @@ import {
   validateCustomerForInvoiceEmission,
 } from './customerValidator.ts';
 import { renderCustomerMasterForm } from '../../frontend/ui/customerForm.ts';
-import { renderDocumentHtml } from '../../frontend/ui/documentRenderer.ts';
+import {
+  getInvoiceQrCacheKey,
+  renderDocumentHtml,
+} from '../../frontend/ui/documentRenderer.ts';
 import { renderMasterGovernanceModal } from '../../frontend/ui/masterGovernanceModal.ts';
 import { renderMobileOperationalView } from '../../frontend/ui/mobileOperationalView.ts';
 import {
@@ -1665,9 +1674,10 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     assert(!posHtml.includes('<table'), 'POS não deve usar tabela rígida com células vazias nos artigos');
     assert(!posHtml.includes('1.250,002.500,00'), 'POS não pode concatenar preço unitário e subtotal');
     assert(
-      posHtml.includes('M10: Isento, Art.º 12.º, alínea a) do CIVA') &&
-        !posHtml.includes('Isento nos termos da Lei do IVA (Bens da Cesta Básica) (Art.º 12.º, alínea a) do CIVA) —'),
-      'POS deve apresentar código e fundamento legal conciso de isenção sem repetitividade'
+      posHtml.includes('Isento — M10') &&
+        posHtml.includes('Isento nos termos da alínea a) do n.º 1 do artigo 12.º do CIVA') &&
+        !posHtml.includes('IVA 0%'),
+      'POS deve apresentar Isento — M10 com a fundamentação legal completa do CIVA e sem confundir com IVA 0%'
     );
     assert(posHtml.includes('Desc. artigo: -10,00%'), 'POS deve discriminar desconto do artigo');
     assert(posHtml.includes('Dinheiro') && posHtml.includes('Multicaixa (TPA-441)'), 'POS deve discriminar pagamentos múltiplos');
@@ -1709,8 +1719,12 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       atcud: undefined,
     };
     const cfHtml = renderDocumentHtml(invConsumidorFinal, 'POS', huamboProfile, '');
-    assert(cfHtml.includes('Consumidor Final'), 'POS deve identificar cliente Consumidor Final');
-    assert(cfHtml.includes('Localidade: Huambo - Angola'), 'Consumidor Final deve herdar localidade dinâmica do Huambo');
+    assert(
+      cfHtml.includes('>Consumidor Final</span> · NIF: 999999999'),
+      'POS deve simplificar Consumidor Final sem repetir Cliente de Venda Directa'
+    );
+    assert(!cfHtml.includes('Cliente de Venda Directa'), 'POS não deve manter rótulo redundante Cliente de Venda Directa');
+    assert(!cfHtml.includes('Localidade: Huambo - Angola'), 'POS de Consumidor Final anónimo não deve duplicar localidade já presente no cabeçalho');
     assert(!cfHtml.includes('Luanda - Angola'), 'Consumidor Final no Huambo não deve manter Luanda antiga');
     assert(!cfHtml.includes('Troco:'), 'Troco zero não deve ser exibido no POS');
     assert(cfHtml.includes('ANULADO'), 'POS deve destacar estado ANULADO para documentos anulados');
@@ -4925,6 +4939,212 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       stripWithVoice.includes('data-action="speak-first-sale-guide"') &&
         !stripWithVoice.includes('autoplay'),
       'Faixa de 1.ª venda com voz suportada deve oferecer botão opcional Ouvir sem autoplay'
+    );
+  });
+
+  await test('5.16 Consistência Fiscal POS/A4: M10 legal, morada Huambo sem mistura, zero falsa autorização em simulação, QR fiel e limpeza de redundâncias', async () => {
+    // 1. Empresa "Bela Vista" no Huambo com endereço mencionando Huambo mesmo se cityCountry legado tivesse Luanda
+    const belaVistaProfile: CompanyProfile = {
+      ...JAIMONA_COMPANY,
+      shortName: 'Bela Vista',
+      legalName: 'Bela Vista',
+      nif: '5002571293',
+      taxRegime: 'GERAL',
+      address: 'Cidade Alta, Av. República, casa 5, Huambo',
+      municipality: '',
+      province: '',
+      cityCountry: 'Luanda - Angola',
+      website: 'www.vitronis.co.ao',
+      tagline: 'Obrigado pela preferência',
+    };
+    const estBela = createDefaultEstablishmentForCompany(belaVistaProfile);
+    assert(
+      estBela.province === 'Huambo' && estBela.municipality === 'Huambo',
+      `Estabelecimento deve inferir Huambo em vez de Luanda quando o endereço indica Huambo (obtido ${estBela.municipality}/${estBela.province})`
+    );
+    const locBela = resolveEstablishmentLocality(belaVistaProfile);
+    assert(locBela === 'Huambo - Angola', `Localidade resolvida deve ser Huambo - Angola (obtido ${locBela})`);
+    const formattedAddr = formatIssuerAddressWithLocality(belaVistaProfile.address, locBela);
+    assert(
+      formattedAddr === 'Cidade Alta, Av. República, casa 5, Huambo · Angola' &&
+        !formattedAddr.includes('Luanda') &&
+        (formattedAddr.match(/Huambo/g) || []).length === 1,
+      `Endereço formatado não deve misturar Huambo e Luanda nem duplicar Huambo (obtido ${formattedAddr})`
+    );
+
+    // 2. Documento simulado isento M10 sem desconto e com nota padrão genérica
+    const totals = calculateInvoiceTotals([
+      {
+        productId: 'p_m10',
+        code: 'CB001',
+        description: 'Fuba de Milho 25Kg',
+        unit: 'sc',
+        qty: 1,
+        unitPrice: 31000,
+        discountPct: 0,
+        ivaRate: 0,
+        exemptionCode: 'M10',
+      },
+    ]);
+    const belaCleanProfile: CompanyProfile = {
+      ...belaVistaProfile,
+      municipality: 'Huambo',
+      province: 'Huambo',
+      cityCountry: 'Huambo - Angola',
+      establishments: [estBela],
+    };
+    const simInv: InvoiceRecord = {
+      id: 'inv_sim_bela_vista',
+      companyId: 'comp_belavista_test',
+      number: 'FR A2026/000001',
+      docType: 'FR',
+      issuedAtIso: '2026-11-30T01:37:00.000Z',
+      createdAtIso: '2026-11-30T01:37:00.000Z',
+      updatedAtIso: '2026-11-30T01:37:00.000Z',
+      cashier: '01',
+      operator: '001',
+      paymentMethod: 'Dinheiro',
+      customerId: 'cust_direct_belavista',
+      customerType: 'CONSUMIDOR_FINAL',
+      customerCountryCode: 'AO',
+      customerName: 'Cliente de Venda Directa',
+      customerNif: 'Consumidor Final',
+      customerLocality: 'Huambo - Angola',
+      merchandiseTotal: totals.merchandiseTotal,
+      discountTotal: 0,
+      taxBase14: 0,
+      taxAmount14: 0,
+      taxBase0: totals.taxBase0,
+      taxAmount0: 0,
+      taxTotal: 0,
+      grandTotal: totals.grandTotal,
+      amountInWords: totals.amountInWords,
+      amountReceived: totals.grandTotal,
+      changeAmount: 0,
+      notes: 'Venda directa a retalho.',
+      status: 'issued',
+      lines: totals.lines,
+      seriesCode: 'A2026',
+      seriesEnvironment: 'SIMULACAO',
+      agtAuthorizationCode: 'AGT-AUT-2026-FR-0F5HIK',
+      saftHash4: 'ab12',
+      issuerSnapshot: buildInvoiceIssuerSnapshot(belaCleanProfile, {
+        companyId: 'comp_belavista_test',
+        establishment: estBela,
+      }),
+    };
+
+    const posHtml = renderDocumentHtml(simInv, 'POS', belaCleanProfile, '', { showViralFooter: true });
+    const a4Html = renderDocumentHtml(simInv, 'A4', belaCleanProfile, '', { showViralFooter: true });
+
+    // Mesmo timestamp exacto nos dois renderizadores
+    assert(
+      posHtml.includes('30/11/2026 01:37') && a4Html.includes('30/11/2026 01:37'),
+      'POS e A4 devem exibir exactamente a mesma data/hora de emissão'
+    );
+
+    // M10 nunca apresentado como IVA 0% ou 0,00% (ISE)
+    for (const [fmt, html] of [
+      ['POS', posHtml],
+      ['A4', a4Html],
+    ] as const) {
+      assert(html.includes('Isento — M10'), `${fmt} deve apresentar Isento — M10`);
+      assert(
+        html.includes('Isento nos termos da alínea a) do n.º 1 do artigo 12.º do CIVA'),
+        `${fmt} deve incluir a fundamentação legal completa do artigo 12.º`
+      );
+      assert(
+        !html.includes('IVA 0%') && !html.includes('0,00% (ISE)'),
+        `${fmt} não deve apresentar operação isenta M10 como IVA 0% / 0,00% (ISE)`
+      );
+      assert(
+        !html.includes('AGT-AUT-2026-FR-0F5HIK') && !html.includes('123/AGT/2026'),
+        `${fmt} em simulação não deve sugerir autorização ou aprovação real AGT (AGT-AUT / 123/AGT/2026)`
+      );
+      assert(
+        !html.includes('Venda directa a retalho.'),
+        `${fmt} deve omitir observação genérica padrão sem valor operacional`
+      );
+      assert(
+        !html.includes('Luanda'),
+        `${fmt} de empresa no Huambo não deve conter referência espúria a Luanda`
+      );
+    }
+
+    // POS específico: sem Desc.: 0,00, sem repetição de Cliente de Venda Directa, sem Mercadorias redundante
+    assert(!posHtml.includes('Desc.:'), 'POS deve ocultar Desc.: 0,00 quando não há desconto');
+    assert(
+      !posHtml.includes('Mercadorias:'),
+      'POS sem desconto e sem imposto debitado não deve repetir Mercadorias redundante com o total'
+    );
+    assert(
+      posHtml.includes('Pagamento:</span> Dinheiro') && posHtml.includes('Recebido: 31.000,00 Kz'),
+      'POS deve manter Pagamento e Recebido'
+    );
+
+    // A4 específico: Bela Vista apenas 1x no cabeçalho, ausente no agradecimento, desconto oculto, total de impostos e Liquidado mantidos, website 1x
+    const a4HeaderCount = (a4Html.match(/>Bela Vista</g) || []).length;
+    assert(a4HeaderCount === 1, `A4 não deve repetir "Bela Vista" duas vezes no cabeçalho (encontradas ${a4HeaderCount})`);
+    assert(
+      a4Html.includes('OBRIGADO PELA SUA PREFERÊNCIA!</div>') &&
+        !a4Html.includes('OBRIGADO PELA SUA PREFERÊNCIA! ·'),
+      'A4 não deve repetir o nome da empresa na frase de agradecimento do rodapé'
+    );
+    assert(!a4Html.includes('>Desconto<'), 'A4 deve ocultar linha Desconto quando for zero');
+    assert(
+      a4Html.includes('Total de mercadorias') &&
+        a4Html.includes('Total de impostos') &&
+        a4Html.includes('TOTAL A PAGAR') &&
+        a4Html.includes('Liquidado'),
+      'A4 deve manter Total de mercadorias, Total de impostos, Total a pagar e Liquidado'
+    );
+    const websiteOccurrences = (a4Html.match(/www\.vitronis\.co\.ao/g) || []).length;
+    assert(websiteOccurrences === 1, `A4 deve exibir o website apenas uma vez (encontradas ${websiteOccurrences})`);
+
+    // QR Code em simulação e chave de cache sensível a cliente/imposto
+    const qrSimCanonical = buildAgtQrCanonicalString({
+      companyNif: belaCleanProfile.nif,
+      customerNif: '999999999',
+      documentType: 'FR',
+      documentStatus: 'N',
+      documentDate: simInv.issuedAtIso,
+      documentNo: simInv.number,
+      totals: { taxBaseIse: 31000, grandTotal: 31000 },
+      signatureJwsPreview: 'ab12',
+      environment: 'HOMOLOGACAO',
+    });
+    const parsedQr = parseAgtQrString(qrSimCanonical);
+    assert(
+      parsedQr.valid && parsedQr.softwareApprovalNumber === 'SIMULACAO/DEMO',
+      'QR de simulação deve marcar R:SIMULACAO/DEMO em vez de sugerir aprovação real 123/AGT/2026'
+    );
+    const key1 = getInvoiceQrCacheKey(simInv, belaCleanProfile);
+    const key2 = getInvoiceQrCacheKey({ ...simInv, customerNif: '5001122334' }, belaCleanProfile);
+    assert(key1 !== key2, 'Chave de cache do QR deve mudar quando muda o NIF do cliente');
+
+    // Alerta de NIF societário com 9 dígitos coincidente com prefixo do produtor (500257129 vs 5002571293)
+    const nifWarnCheck = evaluateCompanyMasterCompleteness(
+      { ...belaCleanProfile, nif: '500257129' },
+      { series: [], requireProductionSeriesCheck: false }
+    );
+    assert(
+      nifWarnCheck.warnings.some(
+        (w) => w.field === 'nif' && w.message.includes(VITRONIS_INSTITUTIONAL.nif)
+      ),
+      'Validador deve avisar explicitamente quando NIF de 9 dígitos coincide com prefixo da produtora'
+    );
+
+    // Formulário de nova empresa deve expor selects/campos explícitos de Província e Município sem Luanda pré-fixada
+    const newModalHtml = renderNewCompanyModal({
+      errorMessage: null,
+      isSubmitting: false,
+      isSignedIn: false,
+    });
+    assert(
+      newModalHtml.includes('name="province"') &&
+        newModalHtml.includes('name="municipality"') &&
+        !newModalHtml.includes('value="Luanda - Angola"'),
+      'Modal de criação de empresa deve usar Província e Município explícitos sem pré-fixar Luanda - Angola'
     );
   });
 

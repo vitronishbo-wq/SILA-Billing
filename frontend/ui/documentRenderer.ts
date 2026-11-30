@@ -10,6 +10,7 @@ import {
   buildAgtQrCanonicalString,
   DEFAULT_AGT_SOFTWARE_APPROVAL,
   generateAgtQrDataUrl,
+  SIMULATION_AGT_SOFTWARE_MARKER,
 } from '../../src/core/fiscalQrGenerator';
 import { AGT_IVA_EXEMPTION_CODES, type AgtIvaExemptionCode } from '../../src/core/fiscalTypes';
 import { computeDocumentSaftHash4 } from '../../src/core/saftGenerator';
@@ -22,6 +23,7 @@ import {
   deriveCompanyInitials,
   DocumentFormat,
   formatDocumentTypeLabelPt,
+  formatIssuerAddressWithLocality,
   InvoiceRecord,
   NEUTRAL_PLATFORM_PROFILE,
   normalizeCompanyNif,
@@ -45,15 +47,15 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function formatTaxRegimeLabelPt(regime?: string): string {
+function formatTaxRegimeLabelPt(regime?: string, short = false): string {
   switch (regime) {
     case 'SIMPLIFICADO':
-      return 'Regime Simplificado de IVA';
+      return short ? 'Regime Simplificado IVA' : 'Regime Simplificado de IVA';
     case 'EXCLUSAO':
-      return 'Regime de Exclusão de IVA';
+      return short ? 'Regime Exclusão IVA' : 'Regime de Exclusão de IVA';
     case 'GERAL':
     default:
-      return 'Regime Geral de IVA';
+      return short ? 'Regime Geral IVA' : 'Regime Geral de IVA';
   }
 }
 
@@ -63,6 +65,11 @@ function normalizePhraseForCompare(raw?: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
+}
+
+function isBoilerplateRetailNotes(raw?: string): boolean {
+  const norm = normalizePhraseForCompare(raw);
+  return !norm || norm === 'vendadirectaaretalho' || norm === 'vendadiretaaretalho';
 }
 
 function cleanEstablishmentDisplayName(rawName: string, docCompany: CompanyProfile): string {
@@ -86,11 +93,27 @@ function cleanEstablishmentDisplayName(rawName: string, docCompany: CompanyProfi
 }
 
 export function getInvoiceQrCacheKey(
-  invoice: Pick<InvoiceRecord, 'number' | 'grandTotal' | 'saftHash4' | 'issuerSnapshot'>,
+  invoice: Pick<
+    InvoiceRecord,
+    | 'number'
+    | 'grandTotal'
+    | 'saftHash4'
+    | 'issuerSnapshot'
+    | 'customerNif'
+    | 'issuedAtIso'
+    | 'taxTotal'
+    | 'taxBase14'
+    | 'taxBase0'
+    | 'status'
+    | 'seriesEnvironment'
+  >,
   fallbackCompany?: Pick<CompanyProfile, 'nif'> | null
 ): string {
   const issuerNif = invoice.issuerSnapshot?.nif || fallbackCompany?.nif || '';
-  return `${invoice.number}|${Number(invoice.grandTotal || 0).toFixed(2)}|${issuerNif}|${invoice.saftHash4 || ''}`;
+  const custNif = invoice.customerNif || '';
+  const dateKey = String(invoice.issuedAtIso || '').slice(0, 10);
+  const envKey = invoice.seriesEnvironment || 'SIMULACAO';
+  return `${invoice.number}|${Number(invoice.grandTotal || 0).toFixed(2)}|${Number(invoice.taxTotal || 0).toFixed(2)}|${Number(invoice.taxBase14 || 0).toFixed(2)}|${Number(invoice.taxBase0 || 0).toFixed(2)}|${issuerNif}|${custNif}|${dateKey}|${invoice.status || 'issued'}|${envKey}|${invoice.saftHash4 || ''}`;
 }
 
 interface RenderedTaxRow {
@@ -106,13 +129,30 @@ function formatConciseExemptionLegalNote(
   meta: (typeof AGT_IVA_EXEMPTION_CODES)[AgtIvaExemptionCode] | undefined
 ): string {
   if (!meta) return code;
+  if (code === 'M10') {
+    return 'M10: Isento nos termos da alínea a) do n.º 1 do artigo 12.º do CIVA';
+  }
   if (code === 'M80') return `${code}: Regime de Exclusão, ${meta.legalBasis}`;
   if (code === 'M81') return `${code}: Regime Simplificado, ${meta.legalBasis}`;
   if (code === 'M82' || code === 'M83') return `${code}: Não Sujeito, ${meta.legalBasis}`;
   if (code === 'M02') return `${code}: Autoliquidação, ${meta.legalBasis}`;
   if (code === 'M04') return `${code}: Margem de Lucro, ${meta.legalBasis}`;
   if (code === 'M84' || code === 'M85') return `${code}: ${meta.legalBasis}`;
-  return `${code}: Isento, ${meta.legalBasis}`;
+  const lowerBasis = meta.legalBasis.charAt(0).toLowerCase() + meta.legalBasis.slice(1);
+  return `Isento nos termos de ${lowerBasis}`;
+}
+
+function formatZeroRateTaxTitle(codes: readonly AgtIvaExemptionCode[]): string {
+  if (codes.length === 1) {
+    const code = codes[0]!;
+    if (code === 'M80') return 'Regime de Exclusão — M80';
+    if (code === 'M81') return 'Regime Simplificado — M81';
+    if (code === 'M82' || code === 'M83') return `Não Sujeito — ${code}`;
+    if (code === 'M02') return 'Autoliquidação — M02';
+    if (code === 'M04') return 'Regime Margem — M04';
+    return `Isento — ${code}`;
+  }
+  return `Isento — ${codes.join('/')}`;
 }
 
 function isRedundantExemptionReason(reason: string): boolean {
@@ -155,6 +195,8 @@ function buildDocumentTaxRows(invoice: InvoiceRecord, docCompany: CompanyProfile
       const base = cfg.rate > 0 ? roundKz(net / (1 + cfg.rate / 100)) : net;
       const amount = cfg.rate > 0 ? roundKz(base * (cfg.rate / 100)) : 0;
       let exemptionNote: string | undefined;
+      let rowLabel = cfg.label;
+      let rowRateLabel = cfg.rateLabel;
       if (cfg.rate === 0) {
         const codes = Array.from(
           new Set(
@@ -163,6 +205,9 @@ function buildDocumentTaxRows(invoice: InvoiceRecord, docCompany: CompanyProfile
             )
           )
         );
+        const zeroTitle = formatZeroRateTaxTitle(codes);
+        rowLabel = zeroTitle;
+        rowRateLabel = zeroTitle;
         const bespokeReasons = Array.from(
           new Set(
             matchingLines
@@ -180,8 +225,8 @@ function buildDocumentTaxRows(invoice: InvoiceRecord, docCompany: CompanyProfile
           bespokeReasons.length > 0 ? `${codeText} (${bespokeReasons.join('; ')})` : codeText;
       }
       rows.push({
-        label: cfg.label,
-        rateLabel: cfg.rateLabel,
+        label: rowLabel,
+        rateLabel: rowRateLabel,
         base,
         amount,
         exemptionNote,
@@ -216,9 +261,10 @@ function buildDocumentTaxRows(invoice: InvoiceRecord, docCompany: CompanyProfile
     }
     const defCode = resolveDefaultExemptionCodeForCompany(docCompany);
     const defMeta = AGT_IVA_EXEMPTION_CODES[defCode];
+    const defTitle = formatZeroRateTaxTitle([defCode]);
     rows.push({
-      label: 'IVA 0%',
-      rateLabel: '0,00% (ISE)',
+      label: defTitle,
+      rateLabel: defTitle,
       base: invoice.taxBase0 || 0,
       amount: 0,
       exemptionNote: formatConciseExemptionLegalNote(defCode, defMeta),
@@ -239,7 +285,8 @@ function buildLineTaxBadge(
   if (r === 5) return 'RED 5%';
   if (r === 1) return 'INT-CAB 1%';
   const code = resolveDefaultExemptionCodeForCompany(docCompany, exemptionCode);
-  return `ISE ${code}`;
+  if (code === 'M80' || code === 'M81' || code === 'M82' || code === 'M83') return code;
+  return `Isento ${code}`;
 }
 
 function buildInvoiceQrPayloadInput(invoice: InvoiceRecord, docCompany: CompanyProfile) {
@@ -274,6 +321,10 @@ function buildInvoiceQrPayloadInput(invoice: InvoiceRecord, docCompany: CompanyP
       grandTotal: invoice.grandTotal,
     },
     signatureJwsPreview: sig4,
+    softwareApprovalNumber:
+      invoice.seriesEnvironment === 'PRODUCAO'
+        ? DEFAULT_AGT_SOFTWARE_APPROVAL
+        : SIMULATION_AGT_SOFTWARE_MARKER,
     environment,
   };
 }
@@ -511,16 +562,13 @@ export function renderDocumentHtml(
       .filter(Boolean)
       .join(' · ');
 
-    const posHeaderAddressLine = [
-      escapeHtml(estAddress || docCompany.address),
-      escapeHtml(issuerLocalityLabel),
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const posHeaderAddressLine = escapeHtml(
+      formatIssuerAddressWithLocality(estAddress || docCompany.address, issuerLocalityLabel)
+    );
 
     const posFiscalGroupLine = [
       `<span class="font-semibold">Contribuinte (NIF): ${escapeHtml(docCompany.nif)}</span>`,
-      docCompany.taxRegime ? escapeHtml(formatTaxRegimeLabelPt(docCompany.taxRegime)) : '',
+      docCompany.taxRegime ? escapeHtml(formatTaxRegimeLabelPt(docCompany.taxRegime, true)) : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -531,6 +579,13 @@ export function renderDocumentHtml(
     ]
       .filter(Boolean)
       .join(' · ');
+
+    const isGenericDirectName =
+      normalizePhraseForCompare(invoice.customerName) === 'clientedevendadirecta' ||
+      normalizePhraseForCompare(invoice.customerName) === 'consumidorfinal';
+    const hasCustomPosNotes = Boolean(invoice.notes && !isBoilerplateRetailNotes(invoice.notes));
+    const showPosBreakdownBar =
+      (invoice.discountTotal || 0) > 0 || (invoice.taxTotal || 0) > 0;
 
     const posPaymentSummaryHtml =
       paymentSplits.length > 0
@@ -577,10 +632,10 @@ export function renderDocumentHtml(
           ${
             isProductionDoc
               ? `<div class="font-bold text-[10px] tracking-tight">DOCUMENTO FISCAL · SÉRIE ${escapeHtml(invoice.seriesCode || 'A')}</div>`
-              : `<div class="font-bold text-[10px] tracking-tight">MODELO — SEM VALIDADE FISCAL</div>`
+              : `<div class="font-bold text-[9.5px] tracking-tight">MODELO — SEM VALIDADE FISCAL</div>`
           }
           <div class="font-bold text-[12px] leading-tight">${escapeHtml(docCompany.legalName)}</div>
-          ${estLabel ? `<div class="text-[9.5px] font-semibold">${escapeHtml(estLabel)}</div>` : ''}
+          ${estLabel ? `<div class="text-[9px] font-semibold text-slate-800">${escapeHtml(estLabel)}</div>` : ''}
           <div class="text-[9.5px]">${posHeaderAddressLine}</div>
           ${posHeaderContactLine ? `<div class="text-[9.5px] tabular-nums">${posHeaderContactLine}</div>` : ''}
           <div class="text-[9.5px] tabular-nums">${posFiscalGroupLine}</div>
@@ -592,12 +647,22 @@ export function renderDocumentHtml(
               ? ` · 2.ª VIA${invoice.reprintCount && invoice.reprintCount > 1 ? ` #${invoice.reprintCount}` : ''}`
               : ''
           }</div>
-          <div class="text-center tabular-nums"><span class="font-semibold">Estado: ${escapeHtml(docStateLabel)}</span> · Série: ${escapeHtml(invoice.seriesCode || 'Não atribuída')} (${isProductionDoc ? 'Produção AGT' : 'Simulação'})</div>
+          <div class="text-center tabular-nums">${
+            invoice.status === 'cancelled'
+              ? `<span class="font-bold text-red-700">Estado: ANULADO</span> · Série: ${escapeHtml(invoice.seriesCode || 'Não atribuída')}`
+              : isProductionDoc
+                ? `<span class="font-semibold">Estado: ${escapeHtml(docStateLabel)}</span> · Série: ${escapeHtml(invoice.seriesCode || 'A')}`
+                : `<span class="font-semibold">Série: ${escapeHtml(invoice.seriesCode || 'Não atribuída')}</span> · Modo Simulação`
+          }</div>
           <div class="flex justify-between gap-2 tabular-nums">
-            <span>ATCUD: ${escapeHtml(atcudDisplay)}</span>
+            <span>${
+              isProductionDoc || invoice.atcud
+                ? `ATCUD: ${escapeHtml(atcudDisplay)}`
+                : 'Emissão (Simulação)'
+            }</span>
             <span class="font-semibold shrink-0">${dt.slashDate} ${dt.time}</span>
           </div>
-          <div class="tabular-nums">Caixa: <span class="font-semibold">${escapeHtml(invoice.cashier)}</span> · Operador(a): <span class="font-semibold">${escapeHtml(invoice.operator)}</span> · Local: ${escapeHtml(issuerLocalityLabel)}</div>
+          <div class="tabular-nums">Caixa: <span class="font-semibold">${escapeHtml(invoice.cashier)}</span> · Operador(a): <span class="font-semibold">${escapeHtml(invoice.operator)}</span></div>
           ${
             isCreditNote
               ? `<div class="font-medium">${
@@ -627,8 +692,9 @@ export function renderDocumentHtml(
         <div class="pb-1 mb-1 border-b border-black text-[9.5px] leading-tight space-y-0.5 tabular-nums">
           ${
             resolvedCustomerType === 'CONSUMIDOR_FINAL'
-              ? `<div><span class="font-bold">Cliente:</span> <span class="font-semibold">${escapeHtml(invoice.customerName)}</span> · ${escapeHtml(customerTypeLabel)} · NIF: ${escapeHtml(custNifDisplay)}</div>
-                 <div>Localidade: ${escapeHtml(custLoc)}</div>`
+              ? isGenericDirectName
+                ? `<div><span class="font-bold">Cliente:</span> <span class="font-semibold">Consumidor Final</span> · NIF: 999999999</div>`
+                : `<div><span class="font-bold">Cliente:</span> <span class="font-semibold">${escapeHtml(invoice.customerName)}</span> · ${escapeHtml(customerTypeLabel)} · NIF: 999999999</div>`
               : `<div><span class="font-bold">Adquirente (${escapeHtml(customerTypeLabel)}):</span> <span class="font-semibold">${escapeHtml(invoice.customerName)}</span> · NIF Cliente: ${escapeHtml(custNifDisplay)}</div>
                  <div>${custAddr ? `Morada: ${escapeHtml(custAddr)} · ` : ''}Localidade: ${escapeHtml(custLoc)}</div>
                  ${posCustomerContactsLine ? `<div>${posCustomerContactsLine}</div>` : ''}`
@@ -647,11 +713,19 @@ export function renderDocumentHtml(
 
         <div class="py-1 border-b border-black text-[9.5px] leading-tight space-y-0.5">
           ${posTaxRowsHtml}
-          <div class="pt-0.5 mt-0.5 border-t border-dotted border-slate-400 flex flex-wrap justify-between gap-x-2 text-[9px] tabular-nums">
-            <span>Mercadorias: <strong>${formatKzNumber(invoice.merchandiseTotal)}</strong></span>
-            <span>Desc.${invoice.globalDiscountPct ? ` (${formatKzNumber(invoice.globalDiscountPct)}%)` : ''}: <strong>${formatKzNumber(invoice.discountTotal)}</strong></span>
-            <span>Impostos: <strong>${formatKzNumber(invoice.taxTotal)}</strong></span>
-          </div>
+          ${
+            showPosBreakdownBar
+              ? `<div class="pt-0.5 mt-0.5 border-t border-dotted border-slate-400 flex flex-wrap justify-between gap-x-2 text-[9px] tabular-nums">
+                  <span>Mercadorias: <strong>${formatKzNumber(invoice.merchandiseTotal)}</strong></span>
+                  ${
+                    (invoice.discountTotal || 0) > 0
+                      ? `<span>Desc.${invoice.globalDiscountPct ? ` (${formatKzNumber(invoice.globalDiscountPct)}%)` : ''}: <strong>${formatKzNumber(invoice.discountTotal)}</strong></span>`
+                      : ''
+                  }
+                  <span>Impostos: <strong>${formatKzNumber(invoice.taxTotal)}</strong></span>
+                </div>`
+              : ''
+          }
           <div class="pt-0.5 mt-0.5 border-t border-black flex justify-between items-baseline tabular-nums">
             <span class="font-bold text-[11px]">${isCreditNote ? 'TOTAL A CREDITAR' : 'TOTAL A PAGAR'}</span>
             <span class="font-bold text-[14px]">${formatKzNumber(invoice.grandTotal)} Kz</span>
@@ -680,7 +754,7 @@ export function renderDocumentHtml(
         </div>
 
         ${
-          invoice.notes
+          hasCustomPosNotes
             ? `<div class="py-1 border-b border-dashed border-black text-[9px] leading-tight">
                 <span class="font-bold">Obs.:</span> ${escapeHtml(invoice.notes)}
               </div>`
@@ -696,11 +770,13 @@ export function renderDocumentHtml(
                 isProductionDoc
                   ? `<div class="font-bold text-[9px] tabular-nums">${escapeHtml(docHash4)}-Processado por programa validado SILA-Billing</div>
                      <div class="tabular-nums text-slate-800">Assinatura RSA-SHA1 SAF-T · NIF Emissor: ${escapeHtml(docCompany.nif)}${invoice.agtAuthorizationCode ? ` · Aut.: ${escapeHtml(invoice.agtAuthorizationCode)}` : ''}</div>`
-                  : `<div class="font-bold text-[9px] tabular-nums">Assinatura de teste SAF-T (RSA-SHA1): ${escapeHtml(docHash4)} — Simulação</div>
-                     <div class="text-slate-800">Documento de demonstração · Não substitui factura fiscal perante a AGT</div>`
+                  : `<div class="font-bold text-[9px] tabular-nums">Assinatura de teste RSA-SHA1: ${escapeHtml(docHash4)} · Simulação</div>
+                     <div class="text-slate-800">Sem validade fiscal · Não substitui factura perante a AGT</div>`
               }
               <div class="text-slate-700 tabular-nums">
-                Software SILA-Billing v${SILA_SOFTWARE_VERSION} · Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.shortName)}, Lda · NIF ${escapeHtml(VITRONIS_INSTITUTIONAL.nif)} · Ref. ${escapeHtml(DEFAULT_AGT_SOFTWARE_APPROVAL)}
+                Software SILA-Billing v${SILA_SOFTWARE_VERSION} · Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.shortName)}, Lda · NIF ${escapeHtml(VITRONIS_INSTITUTIONAL.nif)}${
+                  isProductionDoc ? ` · Ref. ${escapeHtml(DEFAULT_AGT_SOFTWARE_APPROVAL)}` : ''
+                }
               </div>
               ${
                 showViralFooter
@@ -771,15 +847,35 @@ export function renderDocumentHtml(
     .filter(Boolean)
     .join(' · ');
 
+  const cleanHeaderWebsite =
+    docCompany.website &&
+    (!showViralFooter ||
+      normalizePhraseForCompare(docCompany.website) !==
+        normalizePhraseForCompare(VITRONIS_INSTITUTIONAL.website))
+      ? docCompany.website
+      : '';
+
   const companyContactLine = [
     docCompany.phone
       ? `Tel.: ${escapeHtml(docCompany.phone)}${docCompany.mobile ? ` / ${escapeHtml(docCompany.mobile)}` : ''}`
       : '',
     docCompany.email ? escapeHtml(docCompany.email) : '',
-    docCompany.website ? escapeHtml(docCompany.website) : '',
+    cleanHeaderWebsite ? escapeHtml(cleanHeaderWebsite) : '',
   ]
     .filter(Boolean)
     .join(' · ');
+
+  const sameCompanyHeaderName =
+    normalizePhraseForCompare(docCompany.shortName) ===
+    normalizePhraseForCompare(docCompany.legalName);
+  const a4HeaderAddressLine = escapeHtml(
+    formatIssuerAddressWithLocality(
+      estAddress || docCompany.address,
+      issuerLocalityLabel,
+      docCompany.postalCode
+    )
+  );
+  const hasCustomA4Notes = Boolean(invoice.notes && !isBoilerplateRetailNotes(invoice.notes));
 
   const companyFiscalMeta = [
     docCompany.taxRegime ? escapeHtml(formatTaxRegimeLabelPt(docCompany.taxRegime)) : '',
@@ -802,8 +898,12 @@ export function renderDocumentHtml(
                 : `<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-blue-600 bg-slate-900 text-white font-bold text-sm tracking-tight">${escapeHtml(deriveCompanyInitials(docCompany))}</div>`
             }
             <div class="min-w-0">
-              <div class="text-sm font-bold tracking-tight text-slate-900 leading-snug">${escapeHtml(docCompany.shortName)}</div>
-              <div class="text-[10px] font-medium text-slate-600 leading-snug">${escapeHtml(docCompany.legalName)}</div>
+              <div class="text-sm font-bold tracking-tight text-slate-900 leading-snug">${escapeHtml(sameCompanyHeaderName ? docCompany.legalName : docCompany.shortName)}</div>
+              ${
+                !sameCompanyHeaderName
+                  ? `<div class="text-[10px] font-medium text-slate-600 leading-snug">${escapeHtml(docCompany.legalName)}</div>`
+                  : ''
+              }
               ${
                 showCustomTagline || normalizeCompanyNif(docCompany.nif) === '5003069940'
                   ? `<div class="text-[9px] text-blue-700 leading-snug">${
@@ -822,7 +922,7 @@ export function renderDocumentHtml(
           </div>
           <div class="text-[9.5px] text-slate-600 space-y-0.5 text-right tabular-nums shrink-0 max-w-[48%]">
             ${estLabel ? `<div class="font-semibold text-slate-800">${escapeHtml(estLabel)}</div>` : ''}
-            <div>${escapeHtml(estAddress || docCompany.address)}${docCompany.postalCode ? ` · CP ${escapeHtml(docCompany.postalCode)}` : ''} · ${escapeHtml(issuerLocalityLabel)}</div>
+            <div>${a4HeaderAddressLine}</div>
             ${companyContactLine ? `<div>${companyContactLine}</div>` : ''}
             <div class="font-semibold text-slate-900 text-[10px]">Contribuinte / NIF: ${escapeHtml(docCompany.nif)}</div>
           </div>
@@ -846,8 +946,10 @@ export function renderDocumentHtml(
             </div>
             ${
               invoice.seriesCode
-                ? `<div class="text-[9px] text-slate-500 tabular-nums leading-snug">Série: ${escapeHtml(invoice.seriesCode)} · ${isProductionDoc ? 'Produção AGT' : 'Simulação'}${
-                    invoice.agtAuthorizationCode ? ` · Aut.: ${escapeHtml(invoice.agtAuthorizationCode)}` : ''
+                ? `<div class="text-[9px] text-slate-500 tabular-nums leading-snug">Série: ${escapeHtml(invoice.seriesCode)} · ${
+                    isProductionDoc
+                      ? `Produção AGT${invoice.agtAuthorizationCode ? ` · Aut.: ${escapeHtml(invoice.agtAuthorizationCode)}` : ''}`
+                      : 'Simulação (Sem autorização AGT)'
                   }</div>`
                 : ''
             }
@@ -877,14 +979,14 @@ export function renderDocumentHtml(
             }
           </div>
 
-          <div class="col-span-5 rounded bg-slate-50 px-2.5 py-1.5 border border-slate-200/80 space-y-0.5 min-w-0">
+          <div class="col-span-5 rounded bg-slate-50/90 px-3 py-1.5 border border-slate-300/90 border-l-2 border-l-blue-600 space-y-0.5 min-w-0">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[9px] font-semibold text-blue-700">Adquirente / Cliente</span>
-              <span class="text-[9px] font-semibold text-slate-500">${escapeHtml(customerTypeLabel)}</span>
+              <span class="text-[9.5px] font-bold text-blue-700 tracking-tight">Adquirente / Cliente</span>
+              <span class="text-[9px] font-semibold text-slate-600">${escapeHtml(customerTypeLabel)}</span>
             </div>
-            <div class="text-[10.5px] font-bold text-slate-900 leading-snug">${escapeHtml(invoice.customerName)}</div>
-            <div class="text-[9.5px] text-slate-700 tabular-nums">NIF: ${escapeHtml(custNifDisplay)}</div>
-            ${customerContactsLine ? `<div class="text-[9px] text-slate-600 tabular-nums">${customerContactsLine}</div>` : ''}
+            <div class="text-[11px] font-bold text-slate-900 leading-snug">${escapeHtml(invoice.customerName)}</div>
+            <div class="text-[10px] font-semibold text-slate-800 tabular-nums">NIF: ${escapeHtml(custNifDisplay)}</div>
+            ${customerContactsLine ? `<div class="text-[9px] text-slate-700 tabular-nums">${customerContactsLine}</div>` : ''}
             <div class="text-[9px] text-slate-600 leading-snug">${customerLocationLine}</div>
           </div>
 
@@ -928,12 +1030,12 @@ export function renderDocumentHtml(
         </div>
 
         <div class="grid grid-cols-12 gap-2 mt-2 a4-keep-together">
-          <div class="col-span-7 rounded bg-slate-50 px-2.5 py-1.5 border border-slate-200/80">
-            <div class="text-[9.5px] font-bold text-slate-900 mb-0.5">Resumo de Impostos</div>
-            <table class="w-full text-[9.5px] tabular-nums">
+          <div class="col-span-7 rounded bg-slate-50 px-2.5 py-1 border border-slate-200/80">
+            <div class="text-[9px] font-bold text-slate-900 mb-0.5">Resumo de Impostos</div>
+            <table class="w-full text-[9px] leading-tight tabular-nums">
               <thead>
-                <tr class="text-slate-500 border-b border-slate-200">
-                  <th class="pb-0.5 text-left font-medium">IVA %</th>
+                <tr class="text-slate-600 border-b border-slate-200">
+                  <th class="pb-0.5 text-left font-medium">Regime / Taxa</th>
                   <th class="pb-0.5 text-right font-medium">Base</th>
                   <th class="pb-0.5 text-right font-medium pl-2">Imposto</th>
                 </tr>
@@ -950,10 +1052,14 @@ export function renderDocumentHtml(
                 <span class="text-slate-600">Total de mercadorias</span>
                 <span class="font-semibold text-slate-900">${formatKzNumber(invoice.merchandiseTotal)}</span>
               </div>
-              <div class="flex justify-between">
-                <span class="text-slate-600">Desconto${invoice.globalDiscountPct ? ` (${formatKzNumber(invoice.globalDiscountPct)}%)` : ''}</span>
-                <span class="font-semibold text-slate-900">${formatKzNumber(invoice.discountTotal)}</span>
-              </div>
+              ${
+                (invoice.discountTotal || 0) > 0
+                  ? `<div class="flex justify-between">
+                      <span class="text-slate-600">Desconto${invoice.globalDiscountPct ? ` (${formatKzNumber(invoice.globalDiscountPct)}%)` : ''}</span>
+                      <span class="font-semibold text-slate-900">${formatKzNumber(invoice.discountTotal)}</span>
+                    </div>`
+                  : ''
+              }
               <div class="flex justify-between">
                 <span class="text-slate-600">Total de impostos</span>
                 <span class="font-semibold text-slate-900">${formatKzNumber(invoice.taxTotal)}</span>
@@ -1015,7 +1121,7 @@ export function renderDocumentHtml(
           </div>
 
           ${
-            invoice.notes
+            hasCustomA4Notes
               ? `<div class="text-[9.5px] text-slate-600 leading-tight">
                   <span class="font-semibold text-slate-800">Observações: </span>
                   ${escapeHtml(invoice.notes)}
@@ -1058,21 +1164,25 @@ export function renderDocumentHtml(
         <div class="mt-2 pt-1.5 border-t border-slate-300 flex items-center justify-between gap-3 a4-keep-together">
           <div class="flex items-center gap-2.5 min-w-0">
             ${qrA4ImgOrSvgHtml}
-            <div class="text-[9.5px] leading-snug text-slate-600 space-y-0.5 min-w-0">
-              <div class="font-bold text-slate-900">OBRIGADO PELA SUA PREFERÊNCIA! · <span class="font-semibold text-slate-700">${escapeHtml(docCompany.legalName)}</span></div>
+            <div class="text-[9.5px] leading-snug text-slate-700 space-y-0.5 min-w-0">
+              <div class="font-bold text-slate-900">OBRIGADO PELA SUA PREFERÊNCIA!</div>
               ${
                 isProductionDoc
-                  ? `<div class="text-slate-700 font-medium tabular-nums">${escapeHtml(docHash4)}-Processado por programa validado SILA-Billing · Série ${escapeHtml(invoice.seriesCode || 'A')} (Assinatura RSA-SHA1 SAF-T)</div>`
-                  : `<div class="text-slate-500 tabular-nums">Modelo — Sem validade fiscal · Não substitui factura fiscal · Assinatura teste RSA-SHA1: ${escapeHtml(docHash4)}</div>`
+                  ? `<div class="text-slate-800 font-semibold tabular-nums">${escapeHtml(docHash4)}-Processado por programa validado SILA-Billing · Série ${escapeHtml(invoice.seriesCode || 'A')} (Assinatura RSA-SHA1 SAF-T)</div>`
+                  : `<div class="text-slate-700 font-medium tabular-nums">Modelo de demonstração — Sem validade fiscal · Assinatura teste RSA-SHA1: ${escapeHtml(docHash4)}</div>`
               }
-              <div class="text-[9px] text-slate-500 tabular-nums">Software SILA-Billing v${SILA_SOFTWARE_VERSION} · Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.shortName)}, Lda · Ref. ${escapeHtml(DEFAULT_AGT_SOFTWARE_APPROVAL)} · NIF Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.nif)}</div>
+              <div class="text-[9.5px] text-slate-700 tabular-nums">Software SILA-Billing v${SILA_SOFTWARE_VERSION} · Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.shortName)}, Lda · NIF Produtor: ${escapeHtml(VITRONIS_INSTITUTIONAL.nif)} · ${
+                isProductionDoc
+                  ? `Ref. ${escapeHtml(DEFAULT_AGT_SOFTWARE_APPROVAL)}`
+                  : 'Modo: Simulação / Demonstração (Sem certificação AGT)'
+              }</div>
             </div>
           </div>
           ${showCustomTagline ? `<div class="text-right text-[10px] font-semibold text-slate-700 shrink-0">${escapeHtml(docCompany.tagline)}</div>` : ''}
         </div>
         ${
           showViralFooter
-            ? `<div class="mt-1.5 pt-1 border-t border-slate-100 text-center text-[9px] text-slate-400">${escapeHtml(VITRONIS_INSTITUTIONAL.website)}</div>`
+            ? `<div class="mt-1.5 pt-1 border-t border-slate-100 text-center text-[9px] text-slate-500">${escapeHtml(VITRONIS_INSTITUTIONAL.website)}</div>`
             : ''
         }
       </div>

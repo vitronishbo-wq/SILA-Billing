@@ -266,8 +266,93 @@ export const JAIMONA_COMPANY: CompanyProfile = {
   agtEnvironment: 'SIMULACAO',
 };
 
+const KNOWN_ANGOLA_PROVINCE_LIST: readonly string[] = [
+  'Bengo',
+  'Benguela',
+  'Bié',
+  'Cabinda',
+  'Cuando',
+  'Cubango',
+  'Cuanza Norte',
+  'Cuanza Sul',
+  'Cunene',
+  'Huambo',
+  'Huíla',
+  'Icolo e Bengo',
+  'Luanda',
+  'Lunda Norte',
+  'Lunda Sul',
+  'Malanje',
+  'Moxico Leste',
+  'Moxico',
+  'Namibe',
+  'Uíge',
+  'Zaire',
+];
+
+function stripDiacriticsLower(raw?: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function inferAngolanProvinceFromText(raw?: string): string | undefined {
+  const clean = stripDiacriticsLower(raw).replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!clean) return undefined;
+  const padded = ` ${clean} `;
+  for (const prov of KNOWN_ANGOLA_PROVINCE_LIST) {
+    const token = stripDiacriticsLower(prov).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (padded.includes(` ${token} `)) {
+      return prov;
+    }
+  }
+  return undefined;
+}
+
+export function formatIssuerAddressWithLocality(
+  address?: string,
+  localityLabel?: string,
+  postalCode?: string
+): string {
+  const addr = String(address || '').trim();
+  const loc = String(localityLabel || '').trim();
+  const cp = String(postalCode || '').trim();
+
+  const parts: string[] = [];
+  if (addr) {
+    parts.push(addr);
+  }
+  if (cp) {
+    parts.push(`CP ${cp}`);
+  }
+  if (loc) {
+    const addrNorm = stripDiacriticsLower(addr);
+    const locCity = loc.split('-')[0]!.split(',')[0]!.trim();
+    const locCityNorm = stripDiacriticsLower(locCity);
+    const locNorm = stripDiacriticsLower(loc);
+    const locRestAfterDash = loc.includes('-') ? loc.split('-').slice(1).join('-').trim() : '';
+    const addrAlreadyHasFullLocality = Boolean(locNorm && addrNorm.includes(locNorm));
+    if (!addrAlreadyHasFullLocality) {
+      if (
+        locCityNorm &&
+        locRestAfterDash &&
+        locNorm.startsWith(`${locCityNorm} -`) &&
+        addrNorm.endsWith(locCityNorm)
+      ) {
+        parts.push(locRestAfterDash);
+      } else {
+        parts.push(loc);
+      }
+    }
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 export function resolveEstablishmentLocality(
-  profile: Pick<CompanyProfile, 'municipality' | 'province' | 'cityCountry' | 'country'>,
+  profile: Pick<CompanyProfile, 'municipality' | 'province' | 'cityCountry' | 'country'> & {
+    address?: string;
+  },
   est?: Pick<EstablishmentRecord, 'municipality' | 'province'> | null
 ): string {
   const mun = String(est?.municipality || profile.municipality || '').trim();
@@ -284,7 +369,15 @@ export function resolveEstablishmentLocality(
   }
   if (mun) return `${mun} - ${countryLabel}`;
   if (prov) return `${prov} - ${countryLabel}`;
+  const inferredFromAddr = inferAngolanProvinceFromText(profile.address);
   const fallback = String(profile.cityCountry || '').trim();
+  if (
+    inferredFromAddr &&
+    (!fallback || stripDiacriticsLower(fallback).startsWith('luanda')) &&
+    stripDiacriticsLower(inferredFromAddr) !== 'luanda'
+  ) {
+    return `${inferredFromAddr} - ${countryLabel}`;
+  }
   return fallback || countryLabel;
 }
 
@@ -292,11 +385,18 @@ export function createDefaultEstablishmentForCompany(
   profile: Pick<CompanyProfile, 'address' | 'municipality' | 'province' | 'cityCountry' | 'phone' | 'email' | 'shortName'>,
   establishmentId = 'est_matriz'
 ): EstablishmentRecord {
+  const inferredFromAddr = inferAngolanProvinceFromText(profile.address);
   const fallbackCity = profile.cityCountry
     ? profile.cityCountry.split('-')[0]!.split(',')[0]!.trim()
     : '';
-  const mun = String(profile.municipality || fallbackCity || 'Luanda').trim();
-  const prov = String(profile.province || mun).trim();
+  const safeFallbackCity =
+    inferredFromAddr &&
+    (!fallbackCity || stripDiacriticsLower(fallbackCity) === 'luanda') &&
+    stripDiacriticsLower(inferredFromAddr) !== 'luanda'
+      ? inferredFromAddr
+      : fallbackCity;
+  const mun = String(profile.municipality || safeFallbackCity || 'Luanda').trim();
+  const prov = String(profile.province || inferredFromAddr || mun).trim();
   return {
     id: establishmentId,
     code: '001',

@@ -11,6 +11,7 @@ import {
 } from '../../src/core/types';
 import type { AdminAuditEntry, AdminCompanySummary, AdminOverviewStats } from '../services/backendApi';
 import { renderGeometricWatermarkLayer, renderSilaGeometricMark } from './brandIdentity';
+import { ANGOLA_PROVINCES } from './companyMasterForm';
 import { ICONS } from './icons';
 
 function escapeHtml(raw: string): string {
@@ -203,15 +204,30 @@ export function renderNewCompanyModal(params: {
 
           <div class="grid grid-cols-2 gap-2.5">
             <div>
-              <label class="block text-[11px] font-medium text-slate-700 mb-1">Cidade / Província</label>
+              <label class="block text-[11px] font-medium text-slate-700 mb-1">Província *</label>
+              <select
+                name="province"
+                required
+                class="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 text-slate-900"
+              >
+                <option value="" selected disabled>Seleccionar província...</option>
+                ${ANGOLA_PROVINCES.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-slate-700 mb-1">Município *</label>
               <input
-                name="cityCountry"
+                name="municipality"
                 type="text"
+                required
                 maxlength="80"
-                value="Luanda - Angola"
+                placeholder="Ex: Huambo, Luanda, Lobito"
                 class="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
               />
             </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-[11px] font-medium text-slate-700 mb-1">Telefone</label>
               <input
@@ -222,15 +238,25 @@ export function renderNewCompanyModal(params: {
                 class="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
               />
             </div>
+            <div>
+              <label class="block text-[11px] font-medium text-slate-700 mb-1">País</label>
+              <input
+                name="countryLabel"
+                type="text"
+                readonly
+                value="Angola (AO)"
+                class="w-full h-9 px-2.5 text-xs bg-slate-100 text-slate-600 border border-slate-200 rounded-md cursor-not-allowed"
+              />
+            </div>
           </div>
 
           <div>
-            <label class="block text-[11px] font-medium text-slate-700 mb-1">Endereço Fiscal</label>
+            <label class="block text-[11px] font-medium text-slate-700 mb-1">Endereço Fiscal (Rua / Bairro / N.º)</label>
             <input
               name="address"
               type="text"
               maxlength="160"
-              placeholder="Rua / Bairro / Município"
+              placeholder="Ex: Cidade Alta, Av. República, casa 5"
               class="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
             />
           </div>

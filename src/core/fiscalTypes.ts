@@ -481,7 +481,7 @@ export interface AgtIvaExemptionMetadata {
 export const AGT_IVA_EXEMPTION_CODES: Readonly<Record<AgtIvaExemptionCode, AgtIvaExemptionMetadata>> = {
   M10: {
     code: 'M10',
-    legalBasis: 'Art.º 12.º, alínea a) do CIVA',
+    legalBasis: 'Alínea a) do n.º 1 do artigo 12.º do CIVA',
     descriptionPt: 'Isento nos termos da Lei do IVA (Bens da Cesta Básica)',
     category: 'cesta_basica',
   },

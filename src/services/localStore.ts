@@ -45,6 +45,7 @@ import {
   DocumentType,
   EstablishmentRecord,
   getDirectCustomerIdForCompany,
+  inferAngolanProvinceFromText,
   InvoiceRecord,
   isJaimonaOwnerEmail,
   isPlatformAdminEmail,
@@ -1624,7 +1625,33 @@ export async function registerNewCompanyLocal(
   const now = new Date().toISOString();
   const slug = Math.random().toString(36).slice(2, 7);
   const companyId = `comp_${Date.now()}_${slug}`;
-  const cityCountry = (input.cityCountry || 'Angola').trim() || 'Angola';
+  const rawAddress = (input.address || '').trim();
+  const rawProvince = (input.province || '').trim();
+  const rawMunicipality = (input.municipality || '').trim();
+  const inferredProvinceFromAddress = inferAngolanProvinceFromText(rawAddress);
+  const rawCityCountry = (input.cityCountry || '').trim();
+  const rawCityPrefix = rawCityCountry
+    ? rawCityCountry.split('-')[0]!.split(',')[0]!.trim()
+    : '';
+  const resolvedProvince =
+    rawProvince ||
+    (inferredProvinceFromAddress &&
+    (!rawCityPrefix || rawCityPrefix.toLowerCase() === 'luanda') &&
+    inferredProvinceFromAddress.toLowerCase() !== 'luanda'
+      ? inferredProvinceFromAddress
+      : inferAngolanProvinceFromText(rawCityCountry)) ||
+    rawCityPrefix ||
+    undefined;
+  const resolvedMunicipality = rawMunicipality || resolvedProvince || undefined;
+  const resolvedCityCountry =
+    resolvedProvince || resolvedMunicipality
+      ? resolveEstablishmentLocality({
+          municipality: resolvedMunicipality,
+          province: resolvedProvince,
+          cityCountry: rawCityCountry || 'Angola',
+          country: 'AO',
+        })
+      : rawCityCountry || 'Angola';
 
   const normalizedProfile = normalizeCompanyMasterProfile({
     legalName: legalName.slice(0, 160),
@@ -1639,10 +1666,10 @@ export async function registerNewCompanyLocal(
     taxEntity: input.taxEntity?.trim().slice(0, 120),
     specialTaxTerritory: input.specialTaxTerritory,
     agtEnvironment: input.agtEnvironment === 'PRODUCAO' ? 'PRODUCAO' : 'SIMULACAO',
-    address: (input.address || cityCountry).trim().slice(0, 160),
-    municipality: input.municipality?.trim().slice(0, 80),
-    province: input.province?.trim().slice(0, 80),
-    cityCountry: cityCountry.slice(0, 80),
+    address: (rawAddress || resolvedCityCountry).slice(0, 160),
+    municipality: resolvedMunicipality?.slice(0, 80),
+    province: resolvedProvince?.slice(0, 80),
+    cityCountry: resolvedCityCountry.slice(0, 80),
     postalCode: input.postalCode?.trim().slice(0, 32),
     country: 'AO',
     phone: (input.phone || '').trim().slice(0, 40),

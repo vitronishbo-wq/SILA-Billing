@@ -559,6 +559,7 @@ export class SilaBillingApp {
   } | null = null;
   private mobilePane: 'CATALOG' | 'CART' | 'PREVIEW' = 'CATALOG';
   private previewFormat: DocumentFormat = 'POS';
+  private previewDraftTimestampIso: string | null = null;
   private lastEmitted: InvoiceRecord | null = null;
   private isEmitting = false;
   private isPrinting = false;
@@ -1243,6 +1244,7 @@ export class SilaBillingApp {
     this.notes = data.settings.defaultNotes || 'Venda directa a retalho.';
     this.selectedHistoryId = data.invoices[0]?.id || '';
     this.lastEmitted = null;
+    this.previewDraftTimestampIso = null;
     this.lastAuditHash = '';
     this.editingProduct = null;
     this.editingProductCostInput = '';
@@ -4513,6 +4515,9 @@ export class SilaBillingApp {
   }
 
   private buildLivePreviewInvoice(): InvoiceRecord {
+    if (this.cart.length === 0) {
+      this.previewDraftTimestampIso = null;
+    }
     if (this.lastEmitted && this.cart.length === 0) {
       return this.lastEmitted;
     }
@@ -4619,7 +4624,10 @@ export class SilaBillingApp {
             )
           )));
 
-    const now = new Date().toISOString();
+    if (this.cart.length > 0 && !this.previewDraftTimestampIso) {
+      this.previewDraftTimestampIso = new Date().toISOString();
+    }
+    const now = this.previewDraftTimestampIso || new Date().toISOString();
     const previewSnapshot = buildInvoiceIssuerSnapshot(this.settings.company, {
       companyId: this.activeCompany.id,
       establishment: activeEst,
@@ -12289,7 +12297,18 @@ export class SilaBillingApp {
           );
         }
         const taxRegime = taxRegimeRaw as AngolaTaxRegime;
-        const cityCountry = String(fd.get('cityCountry') || 'Luanda - Angola').trim();
+        const province = String(fd.get('province') || '').trim();
+        const municipality = String(fd.get('municipality') || '').trim();
+        const rawCityCountry = String(fd.get('cityCountry') || '').trim();
+        const cityCountry =
+          province || municipality
+            ? resolveEstablishmentLocality({
+                municipality: municipality || province,
+                province: province || municipality,
+                cityCountry: rawCityCountry || 'Angola',
+                country: 'AO',
+              })
+            : rawCityCountry || 'Angola';
         const phone = String(fd.get('phone') || '').trim();
         const address = String(fd.get('address') || '').trim();
         const copyStarterCatalog = fd.get('copyStarterCatalog') === 'on';
@@ -12301,6 +12320,8 @@ export class SilaBillingApp {
           nif,
           taxRegime,
           agtEnvironment: 'SIMULACAO',
+          province: province || undefined,
+          municipality: municipality || undefined,
           cityCountry,
           phone,
           address,
@@ -12401,7 +12422,18 @@ export class SilaBillingApp {
           );
         }
         const taxRegime = taxRegimeRaw as AngolaTaxRegime;
-        const cityCountry = String(fd.get('cityCountry') || 'Luanda - Angola').trim();
+        const province = String(fd.get('province') || '').trim();
+        const municipality = String(fd.get('municipality') || '').trim();
+        const rawCityCountry = String(fd.get('cityCountry') || '').trim();
+        const cityCountry =
+          province || municipality
+            ? resolveEstablishmentLocality({
+                municipality: municipality || province,
+                province: province || municipality,
+                cityCountry: rawCityCountry || 'Angola',
+                country: 'AO',
+              })
+            : rawCityCountry || 'Angola';
         const phone = String(fd.get('phone') || '').trim();
         const address = String(fd.get('address') || '').trim();
         const termsAccepted = fd.get('acceptTerms') === 'on';
@@ -12412,6 +12444,8 @@ export class SilaBillingApp {
           nif,
           taxRegime,
           agtEnvironment: 'SIMULACAO',
+          province: province || undefined,
+          municipality: municipality || undefined,
           cityCountry,
           phone,
           address,

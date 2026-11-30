@@ -75,6 +75,7 @@ export interface AgtQrCodeOptions {
 }
 
 export const DEFAULT_AGT_SOFTWARE_APPROVAL = '123/AGT/2026';
+export const SIMULATION_AGT_SOFTWARE_MARKER = 'SIMULACAO/DEMO';
 export const AGT_PORTAL_VERIFY_URL = 'https://agt.minfin.gov.ao/portal/validar-documento';
 export const AGT_HOMOLOG_VERIFY_URL = 'https://homologacao-agt.minfin.gov.ao/portal/validar-documento';
 
@@ -137,7 +138,11 @@ export function buildAgtQrCanonicalString(input: AgtQrPayloadInput): string {
 
   // 4 caracteres da assinatura JWS/RSA conforme especificação técnica
   const sigPreview = (input.signatureJwsPreview || '0000').trim().slice(0, 4);
-  const softwareAppr = input.softwareApprovalNumber || DEFAULT_AGT_SOFTWARE_APPROVAL;
+  const softwareAppr =
+    input.softwareApprovalNumber ||
+    (input.environment === 'PRODUCAO'
+      ? DEFAULT_AGT_SOFTWARE_APPROVAL
+      : SIMULATION_AGT_SOFTWARE_MARKER);
 
   const parts = [
     `A:${compNif}`,
