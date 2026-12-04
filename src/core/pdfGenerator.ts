@@ -13,7 +13,7 @@ import {
   SIMULATION_AGT_SOFTWARE_MARKER,
 } from './fiscalQrGenerator.ts';
 import { AGT_IVA_EXEMPTION_CODES } from './fiscalTypes.ts';
-import { computeDocumentSaftHash4 } from './saftGenerator.ts';
+import { computeDocumentSaftHash4 } from './saftCrypto.ts';
 import {
   formatDocumentTypeLabelPt,
   formatIssuerAddressWithLocality,

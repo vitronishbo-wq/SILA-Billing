@@ -13,8 +13,6 @@ export default defineConfig((): UserConfig => {
           'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
         ],
         manifest: {
           id: '/',
@@ -61,13 +59,53 @@ export default defineConfig((): UserConfig => {
             /^\/sitemap\.xml$/,
             /^\/robots\.txt$/,
           ],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          // Nível 1 (Pré-cache na instalação): Apenas arranque essencial + login/onboarding + base local
+          globPatterns: [
+            'index.html',
+            'manifest.webmanifest',
+            'icon.svg',
+            'apple-touch-icon.png',
+            'pwa-192x192.png',
+            'assets/index-*.js',
+            'assets/types-*.js',
+            'assets/styles-*.css',
+            'assets/rolldown-runtime-*.js',
+          ],
           globIgnores: [
             '**/google4afa4948a781e71e.html',
             '**/sitemap.xml',
             '**/robots.txt',
           ],
           runtimeCaching: [
+            // Níveis 2 e 3: chunks com hash (POS/A4 offline aquecido após arranque + módulos opcionais sob demanda)
+            {
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'sila-app-chunks-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/pwa-.*\.png$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'sila-pwa-icons-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

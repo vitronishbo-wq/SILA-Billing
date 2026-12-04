@@ -90,3 +90,41 @@ export function initAutonomousPwaUpdater(hooks: AutonomousUpdaterHooks): void {
     });
   });
 }
+
+let offlineChunksWarmed = false;
+
+/**
+ * Estratégia PWA em 3 níveis (Nível 2 — Operação Offline Essencial):
+ * Após arranque / empresa activa ou desbloqueio, pré-carrega em idle os chunks de emissão POS/A4
+ * para que o Service Worker os mantenha em cache antes de o terminal perder ligação.
+ * Não pré-carrega módulos opcionais (SAF-T XML, Finanças, Contabilista, Admin, Firestore).
+ */
+export function warmOfflineOperationChunks(extraLoader?: () => Promise<unknown>): void {
+  if (offlineChunksWarmed || typeof window === 'undefined' || !navigator.onLine) {
+    return;
+  }
+  offlineChunksWarmed = true;
+
+  const runWarm = () => {
+    if (!navigator.onLine) {
+      offlineChunksWarmed = false;
+      return;
+    }
+    void Promise.allSettled([
+      import('../app'),
+      import('../ui/documentRenderer'),
+      import('../../src/core/saftCrypto'),
+      extraLoader ? extraLoader() : Promise.resolve(),
+    ]);
+  };
+
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof w.requestIdleCallback === 'function') {
+    w.requestIdleCallback(runWarm, { timeout: 2500 });
+  } else {
+    window.setTimeout(runWarm, 900);
+  }
+}
+

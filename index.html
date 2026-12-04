@@ -60,11 +60,6 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      rel="preload"
-      as="style"
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-    />
-    <link
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
       media="print"
@@ -193,6 +188,37 @@
         font-size: 14px;
         line-height: 1.5;
         color: #475569;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .sila-boot-brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 8px 0;
+      }
+      .sila-boot-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 36px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background-color: #f1f5f9;
+        border: 1px solid #cbd5e1;
+        color: #0f172a;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .sila-boot-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background-color: #2563eb;
+        flex-shrink: 0;
       }
     </style>
     <script>
@@ -327,7 +353,14 @@
       <main id="sila-landing-seo" class="sila-seo-shell">
         <div class="sila-seo-container">
           <header>
-            <p class="sila-seo-kicker">SILA-Billing · Angola</p>
+            <div class="sila-boot-brand">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="color:#0f172a;flex-shrink:0">
+                <path d="M7 2.5h10L21.5 7v10L17 21.5H7L2.5 17V7L7 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.88" />
+                <path d="M12 5.25 18.75 12 12 18.75 5.25 12 12 5.25Z" stroke="#2563EB" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="M12 8.75v6.5M8.75 12h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.92" />
+              </svg>
+              <p class="sila-seo-kicker" style="margin:0">SILA-Billing · Angola</p>
+            </div>
             <h1 class="sila-seo-h1">Programa de faturação POS, A4 e SAF-T (AO) para empresas em Angola</h1>
             <p class="sila-seo-lead">
               Emissão de facturas, facturas-recibo, proformas e notas de crédito com impressão térmica POS 80mm e formato A4. Sistema multiempresa preparado para conformidade fiscal em Angola, exportação SAF-T (AO) e operação contínua offline.
@@ -354,7 +387,11 @@
             </article>
           </section>
           <footer class="sila-seo-footer">
-            <strong>SILA-Billing</strong> — Gestão comercial, stock, clientes, recibos e modo contabilista para Angola.
+            <span><strong>SILA-Billing</strong> — Gestão comercial, stock, clientes, recibos e modo contabilista para Angola.</span>
+            <span class="sila-boot-status" role="status" aria-live="polite">
+              <span class="sila-boot-dot" aria-hidden="true"></span>
+              <span>A preparar terminal…</span>
+            </span>
           </footer>
         </div>
       </main>

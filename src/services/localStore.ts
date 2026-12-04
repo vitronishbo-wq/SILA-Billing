@@ -21,7 +21,7 @@ import {
   resolveMemberStatus,
 } from '../core/rbac';
 import { seriesStorage } from '../core/seriesManager';
-import { generateUniqueEntityId } from '../core/syncIntegrity';
+import { generateUniqueEntityId } from '../core/terminalId';
 import {
   AgtOperationEnvironment,
   AngolaLegalNature,

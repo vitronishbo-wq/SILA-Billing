@@ -40,7 +40,7 @@ import {
   type Supplier,
   type TaxRate,
 } from '../../src/core/types.ts';
-import { auth } from '../../src/services/firebaseClient.ts';
+import { auth } from '../../src/services/firebaseAuthBoot.ts';
 
 const PRODUCTION_RENDER_API_URL = 'https://sila-billing.onrender.com';
 

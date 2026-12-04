@@ -15,7 +15,9 @@ import {
 } from './fiscalTypes.ts';
 import {
   buildSaftCanonicalString,
+  computeDocumentSaftHash4,
   extractSaftHash4,
+  generateChainedDocumentHash,
   signSaftDocumentHash,
   verifySaftDocumentHash,
   DEFAULT_SAFT_PUBLIC_KEY,
@@ -197,46 +199,11 @@ export function getIvaExemptionReason(code?: string): string {
   return meta?.descriptionPt || 'Isento nos termos do Código do IVA';
 }
 
-/**
- * Gera assinatura RSA autêntica e encadeada com a chave privada de 1024-bits
- * Formato padrão oficial: 172 caracteres em Base64 gerados a partir da cadeia canónica.
- */
-export function generateChainedDocumentHash(
-  inv: Pick<InvoiceRecord, 'issuedAtIso' | 'number' | 'grandTotal'>,
-  previousHash: string,
-  customPrivateKeyPem?: string
-): string {
-  const invDate = formatSaftDate(inv.issuedAtIso);
-  const systemEntry = formatSaftDateTime(inv.issuedAtIso);
-  const docNo = inv.number;
-  const gross = inv.grandTotal;
-
-  // Cadeia canónica oficial: Data;DataHoraGravacao;NumeroDocumento;TotalIliquido;HashAnterior
-  const canonicalString = buildSaftCanonicalString({
-    invoiceDate: invDate,
-    systemEntryDate: systemEntry,
-    invoiceNo: docNo,
-    grossTotal: gross,
-    previousHash,
-  });
-
-  // Assinatura RSA-SHA1 autêntica
-  return signSaftDocumentHash(canonicalString, customPrivateKeyPem);
-}
-
-export function computeDocumentSaftHash4(
-  inv: Pick<InvoiceRecord, 'issuedAtIso' | 'number' | 'grandTotal'>,
-  previousHash = '',
-  customPrivateKeyPem?: string
-): { fullHash: string; hash4: string } {
-  const fullHash = generateChainedDocumentHash(inv, previousHash, customPrivateKeyPem);
-  return {
-    fullHash,
-    hash4: extractSaftHash4(fullHash),
-  };
-}
-
-export { extractSaftHash4 };
+export {
+  computeDocumentSaftHash4,
+  extractSaftHash4,
+  generateChainedDocumentHash,
+};
 
 /**
  * Validador pré-exportação de integridade fiscal e auditoria de continuidade sequencial de séries

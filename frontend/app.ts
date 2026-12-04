@@ -152,36 +152,6 @@ import {
 } from '../src/core/smartSearch';
 import { createDirectCustomerForCompany, UNASSIGNED_TENANT_RECORD } from '../src/core/seedData';
 import {
-  appendSecurityAuditCloud,
-  cancelInvoiceCloud,
-  createCashMovementCloud,
-  createInvoiceCloud,
-  createPlatformCompanyClient,
-  createStockMovementCloud,
-  ensureCompanyRegisteredCloud,
-  logPlatformSupportAccessClient,
-  pullCompanyFromCloud,
-  pullOwnedCompaniesFromCloud,
-  pullPlatformAdminCompanyDetailsClient,
-  pullPlatformAdminOverviewClient,
-  pullPlatformAdminUsersClient,
-  removeCompanyMemberCloud,
-  removeCustomerCloud,
-  removeProductCloud,
-  removeSupplierCloud,
-  updatePlatformCompanyAdminClient,
-  updateProductStockCloud,
-  upsertCashSessionCloud,
-  upsertCompanyMemberCloud,
-  upsertCompanyRoleCloud,
-  upsertCustomerCloud,
-  upsertFiscalSeriesCloud,
-  upsertProductCloud,
-  upsertPurchaseCloud,
-  upsertSettingsCloud,
-  upsertSupplierCloud,
-} from '../src/services/cloudSync';
-import {
   auth,
   consumeGoogleRedirectResult,
   formatFirebaseAuthErrorPt,
@@ -189,8 +159,7 @@ import {
   reauthenticateWithGoogle,
   signInWithGoogle,
   signOutFirebase,
-  validateFirestoreConnection,
-} from '../src/services/firebaseClient';
+} from '../src/services/firebaseAuthBoot';
 import {
   type AuthorizedCompanyPortfolioItem,
   bootstrapLocalStore,
@@ -241,17 +210,133 @@ import {
 import {
   computeDocumentSaftHash4,
   generateChainedDocumentHash,
-  generateSaftAoXml,
-} from '../src/core/saftGenerator';
-import {
-  generateInvoiceQrDataUrl,
-  getInvoiceQrCacheKey,
-  renderCashClosureReportHtml,
-  renderDocumentHtml,
-  renderHistoryControlReportHtml,
-} from './ui/documentRenderer';
+} from '../src/core/saftCrypto';
+import { warmOfflineOperationChunks } from './services/pwaAutoUpdater';
 import { renderGeometricWatermarkLayer, renderSilaGeometricMark } from './ui/brandIdentity';
 import { ICONS } from './ui/icons';
+
+type CloudSyncModule = typeof import('../src/services/cloudSync');
+let _cloudSyncMod: CloudSyncModule | null = null;
+let _cloudSyncLoadPromise: Promise<CloudSyncModule> | null = null;
+let _firestoreValidated = false;
+
+async function loadCloudSync(): Promise<CloudSyncModule> {
+  if (_cloudSyncMod) return _cloudSyncMod;
+  if (!_cloudSyncLoadPromise) {
+    _cloudSyncLoadPromise = import('../src/services/cloudSync').then((mod) => {
+      _cloudSyncMod = mod;
+      if (!_firestoreValidated) {
+        _firestoreValidated = true;
+        void import('../src/services/firebaseClient')
+          .then((fc) => fc.validateFirestoreConnection())
+          .catch(() => null);
+      }
+      return mod;
+    });
+  }
+  return _cloudSyncLoadPromise;
+}
+
+const appendSecurityAuditCloud = (
+  ...args: Parameters<CloudSyncModule['appendSecurityAuditCloud']>
+) => loadCloudSync().then((m) => m.appendSecurityAuditCloud(...args));
+const cancelInvoiceCloud = (
+  ...args: Parameters<CloudSyncModule['cancelInvoiceCloud']>
+) => loadCloudSync().then((m) => m.cancelInvoiceCloud(...args));
+const createCashMovementCloud = (
+  ...args: Parameters<CloudSyncModule['createCashMovementCloud']>
+) => loadCloudSync().then((m) => m.createCashMovementCloud(...args));
+const createInvoiceCloud = (
+  ...args: Parameters<CloudSyncModule['createInvoiceCloud']>
+) => loadCloudSync().then((m) => m.createInvoiceCloud(...args));
+const createPlatformCompanyClient = (
+  ...args: Parameters<CloudSyncModule['createPlatformCompanyClient']>
+) => loadCloudSync().then((m) => m.createPlatformCompanyClient(...args));
+const createStockMovementCloud = (
+  ...args: Parameters<CloudSyncModule['createStockMovementCloud']>
+) => loadCloudSync().then((m) => m.createStockMovementCloud(...args));
+const ensureCompanyRegisteredCloud = (
+  ...args: Parameters<CloudSyncModule['ensureCompanyRegisteredCloud']>
+) => loadCloudSync().then((m) => m.ensureCompanyRegisteredCloud(...args));
+const logPlatformSupportAccessClient = (
+  ...args: Parameters<CloudSyncModule['logPlatformSupportAccessClient']>
+) => loadCloudSync().then((m) => m.logPlatformSupportAccessClient(...args));
+const pullCompanyFromCloud = (
+  ...args: Parameters<CloudSyncModule['pullCompanyFromCloud']>
+) => loadCloudSync().then((m) => m.pullCompanyFromCloud(...args));
+const pullOwnedCompaniesFromCloud = (
+  ...args: Parameters<CloudSyncModule['pullOwnedCompaniesFromCloud']>
+) => loadCloudSync().then((m) => m.pullOwnedCompaniesFromCloud(...args));
+const pullPlatformAdminCompanyDetailsClient = (
+  ...args: Parameters<CloudSyncModule['pullPlatformAdminCompanyDetailsClient']>
+) => loadCloudSync().then((m) => m.pullPlatformAdminCompanyDetailsClient(...args));
+const pullPlatformAdminOverviewClient = (
+  ...args: Parameters<CloudSyncModule['pullPlatformAdminOverviewClient']>
+) => loadCloudSync().then((m) => m.pullPlatformAdminOverviewClient(...args));
+const pullPlatformAdminUsersClient = (
+  ...args: Parameters<CloudSyncModule['pullPlatformAdminUsersClient']>
+) => loadCloudSync().then((m) => m.pullPlatformAdminUsersClient(...args));
+const removeCompanyMemberCloud = (
+  ...args: Parameters<CloudSyncModule['removeCompanyMemberCloud']>
+) => loadCloudSync().then((m) => m.removeCompanyMemberCloud(...args));
+const removeCustomerCloud = (
+  ...args: Parameters<CloudSyncModule['removeCustomerCloud']>
+) => loadCloudSync().then((m) => m.removeCustomerCloud(...args));
+const removeProductCloud = (
+  ...args: Parameters<CloudSyncModule['removeProductCloud']>
+) => loadCloudSync().then((m) => m.removeProductCloud(...args));
+const removeSupplierCloud = (
+  ...args: Parameters<CloudSyncModule['removeSupplierCloud']>
+) => loadCloudSync().then((m) => m.removeSupplierCloud(...args));
+const updatePlatformCompanyAdminClient = (
+  ...args: Parameters<CloudSyncModule['updatePlatformCompanyAdminClient']>
+) => loadCloudSync().then((m) => m.updatePlatformCompanyAdminClient(...args));
+const updateProductStockCloud = (
+  ...args: Parameters<CloudSyncModule['updateProductStockCloud']>
+) => loadCloudSync().then((m) => m.updateProductStockCloud(...args));
+const upsertCashSessionCloud = (
+  ...args: Parameters<CloudSyncModule['upsertCashSessionCloud']>
+) => loadCloudSync().then((m) => m.upsertCashSessionCloud(...args));
+const upsertCompanyMemberCloud = (
+  ...args: Parameters<CloudSyncModule['upsertCompanyMemberCloud']>
+) => loadCloudSync().then((m) => m.upsertCompanyMemberCloud(...args));
+const upsertCompanyRoleCloud = (
+  ...args: Parameters<CloudSyncModule['upsertCompanyRoleCloud']>
+) => loadCloudSync().then((m) => m.upsertCompanyRoleCloud(...args));
+const upsertCustomerCloud = (
+  ...args: Parameters<CloudSyncModule['upsertCustomerCloud']>
+) => loadCloudSync().then((m) => m.upsertCustomerCloud(...args));
+const upsertFiscalSeriesCloud = (
+  ...args: Parameters<CloudSyncModule['upsertFiscalSeriesCloud']>
+) => loadCloudSync().then((m) => m.upsertFiscalSeriesCloud(...args));
+const upsertProductCloud = (
+  ...args: Parameters<CloudSyncModule['upsertProductCloud']>
+) => loadCloudSync().then((m) => m.upsertProductCloud(...args));
+const upsertPurchaseCloud = (
+  ...args: Parameters<CloudSyncModule['upsertPurchaseCloud']>
+) => loadCloudSync().then((m) => m.upsertPurchaseCloud(...args));
+const upsertSettingsCloud = (
+  ...args: Parameters<CloudSyncModule['upsertSettingsCloud']>
+) => loadCloudSync().then((m) => m.upsertSettingsCloud(...args));
+const upsertSupplierCloud = (
+  ...args: Parameters<CloudSyncModule['upsertSupplierCloud']>
+) => loadCloudSync().then((m) => m.upsertSupplierCloud(...args));
+
+export interface DeferredBootAction {
+  action: string;
+  id?: string;
+  value?: string;
+}
+
+export interface PreloadedAppBootState {
+  user: User | null;
+  bundle: CompanyWorkspaceBundle | null;
+  unlockedMemberId: string | null;
+  pendingCloudAudits?: SecurityAuditEntry[];
+  unlockedOwnerCloudMember?: CompanyMember | null;
+  runInitialCloudAuthSync?: boolean;
+  lockSelectedMemberId?: string | null;
+}
 import {
   renderMobileOperationalView,
   MobileTab,
@@ -1006,9 +1091,22 @@ export class SilaBillingApp {
     engine: typeof import('../src/core/accountantEngine');
     ui: typeof import('./ui/accountantWorkspace');
   }> | null = null;
+  private documentRendererMod: typeof import('./ui/documentRenderer') | null = null;
+  private documentRendererLoadPromise: Promise<typeof import('./ui/documentRenderer')> | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
+  }
+
+  private async ensureDocumentRendererMod(): Promise<typeof import('./ui/documentRenderer')> {
+    if (this.documentRendererMod) return this.documentRendererMod;
+    if (!this.documentRendererLoadPromise) {
+      this.documentRendererLoadPromise = import('./ui/documentRenderer').then((mod) => {
+        this.documentRendererMod = mod;
+        return mod;
+      });
+    }
+    return this.documentRendererLoadPromise;
   }
 
   private async ensureMasterGovernanceMod(): Promise<typeof import('./ui/masterGovernanceModal')> {
@@ -1074,39 +1172,114 @@ export class SilaBillingApp {
     };
   }
 
-  public async mount(): Promise<void> {
+  public async mount(preloaded?: PreloadedAppBootState): Promise<void> {
     this.setupGlobalListeners();
-    this.render();
 
-    validateFirestoreConnection();
-
-    // Aguarda brevemente pela restauração da sessão Firebase Auth (e eventual retorno de signInWithRedirect em smartphones)
-    try {
-      await consumeGoogleRedirectResult().catch(() => null);
-      if (typeof auth.authStateReady === 'function') {
-        await Promise.race([
-          auth.authStateReady(),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
-        ]);
+    if (preloaded) {
+      this.user = preloaded.user;
+      if (preloaded.bundle) {
+        this.applyWorkspaceBundle(preloaded.bundle);
+        this.dbBootError = null;
+      } else {
+        this.render();
+        try {
+          const data = await bootstrapLocalStore(undefined, this.getViewerIdentity());
+          this.applyWorkspaceBundle(data);
+          this.dbBootError = null;
+        } catch (err) {
+          this.dbBootError = formatStorageErrorPt(err, 'os dados iniciais do terminal');
+        }
       }
-      this.user = auth.currentUser;
-    } catch {
-      // Prossegue normalmente em modo local caso Auth esteja indisponível
-    }
 
-    try {
-      const data = await bootstrapLocalStore(undefined, this.getViewerIdentity());
-      this.applyWorkspaceBundle(data);
-      this.dbBootError = null;
-    } catch (err) {
-      this.dbBootError = formatStorageErrorPt(err, 'os dados iniciais do terminal');
-    } finally {
+      if (preloaded.lockSelectedMemberId) {
+        this.lockSelectedMemberId = preloaded.lockSelectedMemberId;
+      }
+
+      if (preloaded.unlockedMemberId) {
+        const unlocked = this.members.find((m) => m.id === preloaded.unlockedMemberId) || null;
+        if (unlocked && resolveMemberStatus(unlocked) === 'active') {
+          this.terminalUnlockedMemberId = unlocked.id;
+          this.lockPinInput = '';
+          this.lockPinConfirmInput = '';
+          this.lockErrorMessage = null;
+          this.lockReasonMessage = null;
+          this.operator = unlocked.displayName.slice(0, 32) || this.operator;
+          if (unlocked.authorizedCashiers && unlocked.authorizedCashiers.length > 0) {
+            this.cashier = unlocked.authorizedCashiers[0]!;
+          }
+          this.enforceModulePermission();
+          this.touchActivity();
+        }
+      }
+
       this.isBooting = false;
       this.render();
       this.refreshBackendHealth();
+
+      // Pré-aquece renderer POS/A4 offline sem bloquear o desbloqueio
+      void this.ensureDocumentRendererMod().then(() => {
+        if (!this.isTerminalLocked() && (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4' || this.activeModule === 'HISTORY')) {
+          this.render();
+        }
+      });
+      if (!this.requiresCompanyOnboarding && this.activeCompany.id) {
+        warmOfflineOperationChunks(() => this.ensureDocumentRendererMod());
+      }
+
+      if (this.user && this.isOnline && canCompanySyncCloudData(this.activeCompany)) {
+        if (preloaded.pendingCloudAudits && preloaded.pendingCloudAudits.length > 0) {
+          for (const auditEntry of preloaded.pendingCloudAudits) {
+            void appendSecurityAuditCloud(this.activeCompany, auditEntry).catch(() => null);
+            void appendSecurityAuditBackend(this.activeCompany.id, auditEntry).catch(() => null);
+          }
+        }
+        if (preloaded.unlockedOwnerCloudMember) {
+          const updatedOwner = preloaded.unlockedOwnerCloudMember;
+          void ensureCompanyRegisteredCloud(this.activeCompany)
+            .then(() => upsertCompanyMemberCloud(this.activeCompany, updatedOwner))
+            .catch(() => null);
+          if (updatedOwner.email) {
+            void upsertCompanyMemberBackend(this.activeCompany.id, updatedOwner).catch(() => null);
+          }
+        }
+      }
+    } else {
+      this.render();
+
+      // Aguarda brevemente pela restauração da sessão Firebase Auth (e eventual retorno de signInWithRedirect em smartphones)
+      try {
+        await consumeGoogleRedirectResult().catch(() => null);
+        if (typeof auth.authStateReady === 'function') {
+          await Promise.race([
+            auth.authStateReady(),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+          ]);
+        }
+        this.user = auth.currentUser;
+      } catch {
+        // Prossegue normalmente em modo local caso Auth esteja indisponível
+      }
+
+      try {
+        const data = await bootstrapLocalStore(undefined, this.getViewerIdentity());
+        this.applyWorkspaceBundle(data);
+        this.dbBootError = null;
+      } catch (err) {
+        this.dbBootError = formatStorageErrorPt(err, 'os dados iniciais do terminal');
+      } finally {
+        this.isBooting = false;
+        this.render();
+        this.refreshBackendHealth();
+        void this.ensureDocumentRendererMod();
+      }
     }
 
-    let lastAuthKey = '';
+    let lastAuthKey =
+      preloaded && !preloaded.runInitialCloudAuthSync
+        ? preloaded.user
+          ? `${preloaded.user.uid}|${preloaded.user.email || ''}`
+          : ''
+        : '';
 
     onAuthStateChanged(auth, async (u) => {
       const nextAuthKey = u ? `${u.uid}|${u.email || ''}` : '';
@@ -1181,6 +1354,85 @@ export class SilaBillingApp {
         }
       }
     });
+  }
+
+  public async triggerDeferredAction(deferred: DeferredBootAction): Promise<void> {
+    switch (deferred.action) {
+      case 'lock-screen-company-select': {
+        if (deferred.value) {
+          await this.switchActiveCompany(deferred.value);
+        }
+        break;
+      }
+      case 'open-privacy-policy': {
+        this.showPrivacyPolicyModal = true;
+        this.render();
+        break;
+      }
+      case 'open-master-admin': {
+        this.showCompanyDropdown = false;
+        this.showMasterAdminModal = true;
+        this.masterAdminError = null;
+        void this.ensureMasterGovernanceMod().then(() => {
+          if (this.showMasterAdminModal) this.render();
+        });
+        this.render();
+        if (this.user && this.isOnline) {
+          await this.refreshMasterAdminData();
+        }
+        break;
+      }
+      case 'signin-google': {
+        if (!this.isOnline) return;
+        try {
+          this.syncMessage = null;
+          await signInWithGoogle();
+        } catch (err) {
+          let autoAuthorized = false;
+          if (isUnauthorizedDomainError(err)) {
+            const healRes = await requestEnsureAuthDomains();
+            autoAuthorized = healRes.ok && (healRes.added.length > 0 || healRes.alreadyPresent);
+          }
+          this.syncMessage = formatFirebaseAuthErrorPt(err, autoAuthorized);
+          this.render();
+        }
+        break;
+      }
+      case 'sync-now': {
+        await this.syncAllWithCloud(true);
+        break;
+      }
+      case 'open-new-company-modal': {
+        this.showNewCompanyModal = true;
+        this.newCompanyError = null;
+        this.render();
+        break;
+      }
+      case 'open-quick-onboarding-wizard': {
+        const hasCompany = !this.requiresCompanyOnboarding && Boolean(this.activeCompany.id);
+        this.showContextualHelpModal = false;
+        stopVoiceGuidance();
+        this.isSpeakingVoice = false;
+        this.voiceGuidanceError = null;
+        this.quickOnboardingMode = 'WIZARD';
+        this.quickWizardStep = hasCompany ? 'PRODUCTS' : 'COMPANY';
+        this.quickWizardShowCreateCompany = !hasCompany;
+        this.quickWizardCompanyError = null;
+        this.quickProductImportError = null;
+        this.quickCustomerImportError = null;
+        this.quickCashPrinterError = null;
+        this.quickCashPrinterNotice = null;
+        this.quickProductDefaultIvaRate =
+          this.activeCompany.profile?.taxRegime === 'GERAL' ? 14 : 0;
+        void this.ensureQuickImportBundle().then(() => {
+          if (this.quickOnboardingMode) this.render();
+        });
+        this.render();
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   private applyWorkspaceBundle(data: CompanyWorkspaceBundle): void {
@@ -2348,12 +2600,13 @@ export class SilaBillingApp {
         : '';
   }
 
-  private triggerCashReportPrint(
+  private async triggerCashReportPrint(
     session: CashSession,
     summary: CashSessionSummary,
     format: DocumentFormat
-  ): void {
+  ): Promise<void> {
     this.isPrinting = true;
+    await this.ensureDocumentRendererMod();
     this.syncPrintPageStyle(format);
     document.body.setAttribute('data-print-mode', format);
     this.printJob = null;
@@ -4530,7 +4783,14 @@ export class SilaBillingApp {
   }
 
   private getInvoiceQrCacheKey(inv: InvoiceRecord): string {
-    return getInvoiceQrCacheKey(inv, this.settings.company);
+    if (this.documentRendererMod) {
+      return this.documentRendererMod.getInvoiceQrCacheKey(inv, this.settings.company);
+    }
+    const issuerNif = inv.issuerSnapshot?.nif || this.settings.company?.nif || '';
+    const custNif = inv.customerNif || '';
+    const dateKey = String(inv.issuedAtIso || '').slice(0, 10);
+    const envKey = inv.seriesEnvironment || 'SIMULACAO';
+    return `${inv.number}|${Number(inv.grandTotal || 0).toFixed(2)}|${Number(inv.taxTotal || 0).toFixed(2)}|${Number(inv.taxBase14 || 0).toFixed(2)}|${Number(inv.taxBase0 || 0).toFixed(2)}|${issuerNif}|${custNif}|${dateKey}|${inv.status || 'issued'}|${envKey}|${inv.saftHash4 || ''}`;
   }
 
   private async ensureQrForInvoice(inv: InvoiceRecord): Promise<string> {
@@ -4538,7 +4798,8 @@ export class SilaBillingApp {
     const existing = this.qrCache.get(cacheKey);
     if (existing) return existing;
 
-    const generated = await generateInvoiceQrDataUrl(inv, this.settings.company);
+    const rendererMod = await this.ensureDocumentRendererMod();
+    const generated = await rendererMod.generateInvoiceQrDataUrl(inv, this.settings.company);
     if (generated) {
       this.qrCache.set(cacheKey, generated);
       // Atualiza imagem QR diretamente no DOM se visível
@@ -16095,7 +16356,10 @@ export class SilaBillingApp {
     isReprint = false
   ): Promise<void> {
     this.isPrinting = true;
-    const qr = await this.ensureQrForInvoice(invoice);
+    const [, qr] = await Promise.all([
+      this.ensureDocumentRendererMod(),
+      this.ensureQrForInvoice(invoice),
+    ]);
     this.syncPrintPageStyle(format);
     document.body.setAttribute('data-print-mode', format);
     this.cashPrintJob = null;
@@ -16114,11 +16378,12 @@ export class SilaBillingApp {
     }, 100);
   }
 
-  private triggerHistoryControlReportPrint(
+  private async triggerHistoryControlReportPrint(
     invoices: InvoiceRecord[],
     filterLabel: string
-  ): void {
+  ): Promise<void> {
     this.isPrinting = true;
+    await this.ensureDocumentRendererMod();
     this.syncPrintPageStyle('A4');
     document.body.setAttribute('data-print-mode', 'A4');
     this.printJob = null;
@@ -16822,9 +17087,9 @@ export class SilaBillingApp {
       }
 
       ${
-        this.printJob
+        this.printJob && this.documentRendererMod
           ? `<div class="hidden print-only-container">
-              ${renderDocumentHtml(
+              ${this.documentRendererMod.renderDocumentHtml(
                 this.printJob.invoice,
                 this.printJob.format,
                 this.settings.company,
@@ -16836,9 +17101,9 @@ export class SilaBillingApp {
                 )
               )}
             </div>`
-          : this.cashPrintJob
+          : this.cashPrintJob && this.documentRendererMod
             ? `<div class="hidden print-only-container">
-                ${renderCashClosureReportHtml(
+                ${this.documentRendererMod.renderCashClosureReportHtml(
                   this.cashPrintJob.session,
                   this.cashPrintJob.summary,
                   this.cashMovements,
@@ -16847,9 +17112,9 @@ export class SilaBillingApp {
                   showViralFooter
                 )}
               </div>`
-            : this.historyReportPrintJob
+            : this.historyReportPrintJob && this.documentRendererMod
               ? `<div class="hidden print-only-container">
-                  ${renderHistoryControlReportHtml(
+                  ${this.documentRendererMod.renderHistoryControlReportHtml(
                     this.historyReportPrintJob.invoices,
                     this.historyReportPrintJob.filterLabel,
                     this.settings.company,
@@ -18683,16 +18948,21 @@ export class SilaBillingApp {
                   ? `<div class="h-full flex items-center justify-center text-xs text-slate-500 text-center px-4">
                       ${isA4 ? 'A fatura A4 aparecerá aqui em tempo real ao adicionar artigos.' : 'O talão térmico aparecerá aqui em tempo real ao adicionar artigos.'}
                     </div>`
-                  : renderDocumentHtml(
-                      liveInvoice,
-                      this.previewFormat,
-                      this.settings.company,
-                      cachedQr,
-                      this.getInvoiceRenderOptions(
+                  : this.documentRendererMod
+                    ? this.documentRendererMod.renderDocumentHtml(
                         liveInvoice,
-                        shouldShowViralDocumentFooter(this.activeCompany, this.settings)
+                        this.previewFormat,
+                        this.settings.company,
+                        cachedQr,
+                        this.getInvoiceRenderOptions(
+                          liveInvoice,
+                          shouldShowViralDocumentFooter(this.activeCompany, this.settings)
+                        )
                       )
-                    )
+                    : (() => {
+                        void this.ensureDocumentRendererMod().then(() => this.render());
+                        return `<div class="h-full flex items-center justify-center text-xs text-slate-500 text-center px-4">A carregar pré-visualização do documento…</div>`;
+                      })()
               }
             </div>
           </section>
@@ -22020,7 +22290,7 @@ export class SilaBillingApp {
     }
   }
 
-  private exportHistoryControl(format: 'PDF' | 'EXCEL' | 'CSV' | 'SAFT'): void {
+  private async exportHistoryControl(format: 'PDF' | 'EXCEL' | 'CSV' | 'SAFT'): Promise<void> {
     if (format === 'SAFT' && !this.hasPerm('saft_export')) {
       void this.appendSecurityAuditEvent({
         action: 'ACCESS_DENIED',
@@ -22055,6 +22325,7 @@ export class SilaBillingApp {
       .replace(/[^a-z0-9_-]+/g, '-');
 
     if (format === 'SAFT') {
+      const { generateSaftAoXml } = await import('../src/core/saftGenerator');
       const saftRes = generateSaftAoXml({
         company: this.settings.company,
         invoices: filtered,
@@ -22077,7 +22348,7 @@ export class SilaBillingApp {
     }
 
     if (format === 'PDF') {
-      this.triggerHistoryControlReportPrint(filtered, filterLabel);
+      await this.triggerHistoryControlReportPrint(filtered, filterLabel);
       return;
     }
 
@@ -23066,16 +23337,21 @@ export class SilaBillingApp {
                         </div>
                       </div>
                     `
-                    : renderDocumentHtml(
-                        active,
-                        this.historyViewFormat,
-                        this.settings.company,
-                        cachedQr,
-                        this.getInvoiceRenderOptions(
+                    : this.documentRendererMod
+                      ? this.documentRendererMod.renderDocumentHtml(
                           active,
-                          shouldShowViralDocumentFooter(this.activeCompany, this.settings)
+                          this.historyViewFormat,
+                          this.settings.company,
+                          cachedQr,
+                          this.getInvoiceRenderOptions(
+                            active,
+                            shouldShowViralDocumentFooter(this.activeCompany, this.settings)
+                          )
                         )
-                      )
+                      : (() => {
+                          void this.ensureDocumentRendererMod().then(() => this.render());
+                          return `<div class="h-full flex items-center justify-center text-xs text-slate-500">A carregar documento…</div>`;
+                        })()
                 }
               </div>
             `

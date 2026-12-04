@@ -4,7 +4,7 @@
  */
 
 export function renderSilaGeometricMark(className = 'w-4 h-4'): string {
-  return `<svg class="${className} shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  return `<svg class="${className} shrink-0" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <path d="M7 2.5h10L21.5 7v10L17 21.5H7L2.5 17V7L7 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" opacity="0.88" />
     <path d="M12 5.25 18.75 12 12 18.75 5.25 12 12 5.25Z" stroke="#2563EB" stroke-width="1.5" stroke-linejoin="round" />
     <path d="M12 8.75v6.5M8.75 12h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.92" />
@@ -20,7 +20,7 @@ export function renderGeometricWatermarkLayer(
   const sealOpacity = theme === 'dark' ? (variant === 'center' ? '0.065' : '0.05') : variant === 'center' ? '0.05' : '0.04';
   const tickOpacity = theme === 'dark' ? '0.14' : '0.09';
 
-  const sealSvg = `<svg viewBox="0 0 320 320" fill="none" class="${
+  const sealSvg = `<svg width="320" height="320" viewBox="0 0 320 320" fill="none" class="${
     variant === 'center'
       ? 'w-[340px] h-[340px] sm:w-[460px] sm:h-[460px]'
       : 'w-[280px] h-[280px] sm:w-[380px] sm:h-[380px]'

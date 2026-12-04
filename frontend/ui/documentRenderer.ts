@@ -13,7 +13,7 @@ import {
   SIMULATION_AGT_SOFTWARE_MARKER,
 } from '../../src/core/fiscalQrGenerator';
 import { AGT_IVA_EXEMPTION_CODES, type AgtIvaExemptionCode } from '../../src/core/fiscalTypes';
-import { computeDocumentSaftHash4 } from '../../src/core/saftGenerator';
+import { computeDocumentSaftHash4 } from '../../src/core/saftCrypto';
 import {
   CashMovement,
   CashSession,

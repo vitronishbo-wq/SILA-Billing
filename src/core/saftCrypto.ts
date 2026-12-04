@@ -357,3 +357,56 @@ export function verifySaftDocumentHash(
   }
 }
 
+function formatCryptoSaftDate(isoOrDate: string): string {
+  if (!isoOrDate) return new Date().toISOString().slice(0, 10);
+  try {
+    const d = new Date(isoOrDate);
+    if (isNaN(d.getTime())) return isoOrDate.slice(0, 10);
+    return d.toISOString().slice(0, 10);
+  } catch {
+    return isoOrDate.slice(0, 10);
+  }
+}
+
+function formatCryptoSaftDateTime(isoOrDate: string): string {
+  if (!isoOrDate) return new Date().toISOString().slice(0, 19);
+  try {
+    const d = new Date(isoOrDate);
+    if (isNaN(d.getTime())) return isoOrDate.slice(0, 19);
+    return d.toISOString().slice(0, 19);
+  } catch {
+    return isoOrDate.slice(0, 19);
+  }
+}
+
+/**
+ * Gera assinatura RSA autêntica e encadeada com a chave privada de 1024-bits.
+ */
+export function generateChainedDocumentHash(
+  inv: { issuedAtIso: string; number: string; grandTotal: number },
+  previousHash: string,
+  customPrivateKeyPem?: string
+): string {
+  const canonicalString = buildSaftCanonicalString({
+    invoiceDate: formatCryptoSaftDate(inv.issuedAtIso),
+    systemEntryDate: formatCryptoSaftDateTime(inv.issuedAtIso),
+    invoiceNo: inv.number,
+    grossTotal: inv.grandTotal,
+    previousHash,
+  });
+  return signSaftDocumentHash(canonicalString, customPrivateKeyPem);
+}
+
+export function computeDocumentSaftHash4(
+  inv: { issuedAtIso: string; number: string; grandTotal: number },
+  previousHash = '',
+  customPrivateKeyPem?: string
+): { fullHash: string; hash4: string } {
+  const fullHash = generateChainedDocumentHash(inv, previousHash, customPrivateKeyPem);
+  return {
+    fullHash,
+    hash4: extractSaftHash4(fullHash),
+  };
+}
+
+
