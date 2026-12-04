@@ -4,34 +4,50 @@
     <meta charset="UTF-8" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>SILA-Billing — Faturação POS, A4 e SAF-T AO para Angola</title>
-    <meta name="description" content="Software de faturação eletrónica em Angola com emissão POS térmica e A4, exportação SAF-T (AO), código QR e modo offline para empresas e lojas." />
+    <title>SILA-Billing — Programa de Faturação POS, A4 e SAF-T (AO) em Angola</title>
+    <meta name="description" content="Programa de faturação em Angola preparado para conformidade fiscal e SAF-T (AO). Emissão de facturas e recibos em POS térmico 80mm e A4, gestão de stock, multiempresa e modo offline." />
+    <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://silabilling.web.app/" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="pt_AO" />
     <meta property="og:site_name" content="SILA-Billing" />
     <meta property="og:url" content="https://silabilling.web.app/" />
-    <meta property="og:title" content="SILA-Billing — Faturação POS, A4 e SAF-T AO para Angola" />
-    <meta property="og:description" content="Software de faturação eletrónica em Angola com emissão POS térmica e A4, exportação SAF-T (AO), código QR e modo offline para empresas e lojas." />
+    <meta property="og:title" content="SILA-Billing — Programa de Faturação POS, A4 e SAF-T (AO) em Angola" />
+    <meta property="og:description" content="Programa de faturação em Angola preparado para conformidade fiscal e SAF-T (AO). Emissão de facturas e recibos em POS térmico 80mm e A4, gestão de stock, multiempresa e modo offline." />
     <meta property="og:image" content="https://silabilling.web.app/pwa-512x512.png" />
     <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="SILA-Billing — Faturação POS, A4 e SAF-T AO para Angola" />
-    <meta name="twitter:description" content="Software de faturação eletrónica em Angola com emissão POS térmica e A4, exportação SAF-T (AO), código QR e modo offline para empresas e lojas." />
+    <meta name="twitter:title" content="SILA-Billing — Programa de Faturação POS, A4 e SAF-T (AO) em Angola" />
+    <meta name="twitter:description" content="Programa de faturação em Angola preparado para conformidade fiscal e SAF-T (AO). Emissão de facturas e recibos em POS térmico 80mm e A4, gestão de stock, multiempresa e modo offline." />
     <meta name="twitter:image" content="https://silabilling.web.app/pwa-512x512.png" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
+        "@type": "SoftwareApplication",
         "name": "SILA-Billing",
+        "alternateName": "SILA Billing Angola",
         "url": "https://silabilling.web.app/",
         "applicationCategory": "BusinessApplication",
-        "operatingSystem": "All",
+        "applicationSubCategory": "Programa de Faturação e POS",
+        "operatingSystem": "Web, Windows, Android, iOS",
         "inLanguage": "pt-AO",
         "areaServed": {
           "@type": "Country",
           "name": "Angola"
         },
-        "description": "Software de faturação eletrónica em Angola com emissão POS térmica e A4, exportação SAF-T (AO), código QR e modo offline para empresas e lojas."
+        "featureList": [
+          "Faturação POS térmica 80mm e emissão de facturas A4",
+          "Emissão de facturas, facturas-recibo, proformas e notas de crédito",
+          "Exportação SAF-T (AO) e código QR documental",
+          "Programa de faturação offline com sincronização multiempresa",
+          "Gestão de stock, caixa, clientes e modo contabilista"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "AOA",
+          "availability": "https://schema.org/InStock"
+        },
+        "description": "Programa de faturação em Angola preparado para conformidade fiscal e SAF-T (AO), com emissão de facturas e recibos em POS 80mm e A4, gestão de stock e funcionamento offline."
       }
     </script>
     <meta name="theme-color" content="#0F172A" />
@@ -43,7 +59,23 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      rel="preload"
+      as="style"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <style>
       .sila-compat-hidden { display: none; }
       .sila-compat-wrap {
@@ -51,7 +83,7 @@
         padding: 24px 16px;
         background-color: #f8fafc;
         color: #0f172a;
-        font-family: "Segoe UI", Arial, sans-serif;
+        font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
       }
       .sila-compat-box {
         max-width: 480px;
@@ -74,14 +106,14 @@
         margin: 0 0 10px 0;
       }
       .sila-compat-text {
-        font-size: 13px;
+        font-size: 14px;
         line-height: 1.55;
         color: #334155;
         margin: 0 0 12px 0;
       }
       .sila-compat-detail {
         font-family: Consolas, "Courier New", monospace;
-        font-size: 11px;
+        font-size: 12px;
         color: #64748b;
         background-color: #f1f5f9;
         padding: 8px 10px;
@@ -91,14 +123,76 @@
       }
       .sila-compat-btn {
         display: inline-block;
-        padding: 9px 16px;
-        font-size: 12px;
+        padding: 10px 16px;
+        font-size: 14px;
         font-weight: 600;
         color: #ffffff;
         background-color: #0f172a;
         border: 0;
         border-radius: 6px;
         cursor: pointer;
+      }
+      .sila-seo-shell {
+        min-height: 100vh;
+        padding: 24px 16px;
+        background-color: #f8fafc;
+        color: #0f172a;
+        font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+      }
+      .sila-seo-container {
+        max-width: 820px;
+        margin: 0 auto;
+        background-color: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 24px;
+      }
+      .sila-seo-kicker {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #2563eb;
+        margin: 0 0 8px 0;
+      }
+      .sila-seo-h1 {
+        font-size: 24px;
+        line-height: 1.25;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 0 0 12px 0;
+      }
+      .sila-seo-lead {
+        font-size: 15px;
+        line-height: 1.6;
+        color: #334155;
+        margin: 0 0 20px 0;
+      }
+      .sila-seo-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px;
+        margin: 0 0 20px 0;
+        padding: 16px 0;
+        border-top: 1px solid #e2e8f0;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .sila-seo-h2 {
+        font-size: 15px;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 0 0 4px 0;
+      }
+      .sila-seo-item-text {
+        font-size: 14px;
+        line-height: 1.5;
+        color: #475569;
+        margin: 0;
+      }
+      .sila-seo-footer {
+        font-size: 14px;
+        line-height: 1.5;
+        color: #475569;
       }
     </style>
     <script>
@@ -230,11 +324,45 @@
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-blue-600 selection:text-white">
     <div id="root">
+      <main id="sila-landing-seo" class="sila-seo-shell">
+        <div class="sila-seo-container">
+          <header>
+            <p class="sila-seo-kicker">SILA-Billing · Angola</p>
+            <h1 class="sila-seo-h1">Programa de faturação POS, A4 e SAF-T (AO) para empresas em Angola</h1>
+            <p class="sila-seo-lead">
+              Emissão de facturas, facturas-recibo, proformas e notas de crédito com impressão térmica POS 80mm e formato A4. Sistema multiempresa preparado para conformidade fiscal em Angola, exportação SAF-T (AO) e operação contínua offline.
+            </p>
+          </header>
+          <section class="sila-seo-grid" aria-label="Funcionalidades principais">
+            <article>
+              <h2 class="sila-seo-h2">Faturação POS Angola e A4</h2>
+              <p class="sila-seo-item-text">
+                Emissão rápida em balcão para talões térmicos 80mm e documentos A4 com código QR, descontos, séries próprias e controlo de caixa.
+              </p>
+            </article>
+            <article>
+              <h2 class="sila-seo-h2">Preparado para SAF-T (AO)</h2>
+              <p class="sila-seo-item-text">
+                Estrutura preparada para conformidade fiscal em Angola, regimes de IVA (Geral, Simplificado e Exclusão), motivos de isenção e exportação SAF-T (AO).
+              </p>
+            </article>
+            <article>
+              <h2 class="sila-seo-h2">Programa de faturação offline</h2>
+              <p class="sila-seo-item-text">
+                Funciona sem internet com base local IndexedDB e sincronização multiempresa em segurança para lojas, armazéns e equipas móveis.
+              </p>
+            </article>
+          </section>
+          <footer class="sila-seo-footer">
+            <strong>SILA-Billing</strong> — Gestão comercial, stock, clientes, recibos e modo contabilista para Angola.
+          </footer>
+        </div>
+      </main>
       <noscript>
         <div class="sila-compat-wrap">
           <div class="sila-compat-box">
             <p class="sila-compat-kicker">SILA-Billing</p>
-            <h1 class="sila-compat-title">JavaScript desativado</h1>
+            <h2 class="sila-compat-title">JavaScript desativado</h2>
             <p class="sila-compat-text">Ative o JavaScript nas definições do navegador para utilizar o terminal de faturação POS e A4.</p>
           </div>
         </div>
@@ -242,7 +370,7 @@
       <div id="sila-compat-fallback" class="sila-compat-wrap sila-compat-hidden" role="alert">
         <div class="sila-compat-box">
           <p class="sila-compat-kicker">SILA-Billing · Modo de Compatibilidade</p>
-          <h1 class="sila-compat-title">Navegador desatualizado detetado</h1>
+          <h2 class="sila-compat-title">Navegador desatualizado detetado</h2>
           <p class="sila-compat-text">
             Este terminal está a utilizar um navegador antigo (como Internet Explorer ou uma versão muito antiga do Chrome) que não suporta módulos modernos nem armazenamento local seguro.
           </p>
@@ -263,6 +391,10 @@
           if (window.__SILA_BOOTED__) return;
           var root = document.getElementById('root');
           if (root && root.getAttribute('data-sila-mounted') === '1') return;
+          var landing = document.getElementById('sila-landing-seo');
+          if (landing) {
+            landing.className = 'sila-compat-hidden';
+          }
           var box = document.getElementById('sila-compat-fallback');
           if (box) {
             box.className = 'sila-compat-wrap';

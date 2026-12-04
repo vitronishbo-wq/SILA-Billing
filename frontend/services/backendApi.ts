@@ -71,12 +71,10 @@ const API_BASE = resolveApiBaseUrl();
 export interface BackendHealthStatus {
   ok: boolean;
   service: string;
-  projectId: string;
-  firestoreDatabaseId: string;
-  credentialSource: string;
-  hasServiceAccount: boolean;
+  platform?: string;
+  architecture?: string;
+  status?: string;
   firestoreReachable: boolean;
-  message: string;
   timestamp: string;
 }
 
@@ -266,9 +264,10 @@ export async function requestEnsureAuthDomains(): Promise<{
   alreadyPresent: boolean;
 }> {
   try {
+    const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/health/ensure-auth-domains`, {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers,
     });
     if (!res.ok) return { ok: false, added: [], alreadyPresent: false };
     const data = (await res.json()) as {
@@ -1231,14 +1230,16 @@ export async function fetchCompanyWorkspaceBackend(companyId: string): Promise<{
 // ==================== INTEGRAÇÃO AGT (DECRETO EXECUTIVO 683/25) ====================
 
 export async function registerAgtBatchBackend(
+  companyId: string,
   documents: any[],
   environment: 'HOMOLOGACAO' | 'PRODUCAO' = 'HOMOLOGACAO'
 ): Promise<{ ok: boolean; result?: any; error?: string }> {
   try {
+    const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/agt/invoices/register-batch`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ documents, environment }),
+      headers,
+      body: JSON.stringify({ companyId, documents, environment }),
     });
     const data = await res.json();
     return { ok: res.ok, result: data.result, error: data.error };
@@ -1248,13 +1249,16 @@ export async function registerAgtBatchBackend(
 }
 
 export async function getAgtBatchStatusBackend(
+  companyId: string,
   requestId: string,
   submissionGUID?: string
 ): Promise<{ ok: boolean; status?: any; error?: string }> {
   try {
+    const headers = await getBearerHeaders();
     const url = new URL(`${API_BASE}/api/agt/invoices/status/${encodeURIComponent(requestId)}`, window.location.origin);
+    url.searchParams.set('companyId', companyId);
     if (submissionGUID) url.searchParams.set('submissionGUID', submissionGUID);
-    const res = await fetch(url.toString());
+    const res = await fetch(url.toString(), { method: 'GET', headers });
     const data = await res.json();
     return { ok: res.ok, status: data.status, error: data.error };
   } catch (err: any) {
@@ -1263,13 +1267,16 @@ export async function getAgtBatchStatusBackend(
 }
 
 export async function queryAgtDocumentBackend(
+  companyId: string,
   documentNo: string,
   companyTaxID: string
 ): Promise<{ ok: boolean; queryRes?: any; error?: string }> {
   try {
+    const headers = await getBearerHeaders();
     const url = new URL(`${API_BASE}/api/agt/invoices/query/${encodeURIComponent(documentNo)}`, window.location.origin);
+    url.searchParams.set('companyId', companyId);
     url.searchParams.set('companyTaxID', companyTaxID);
-    const res = await fetch(url.toString());
+    const res = await fetch(url.toString(), { method: 'GET', headers });
     const data = await res.json();
     return { ok: res.ok, queryRes: data.queryRes, error: data.error };
   } catch (err: any) {
@@ -1278,13 +1285,15 @@ export async function queryAgtDocumentBackend(
 }
 
 export async function validateAgtDocumentBackend(
+  companyId: string,
   document: any
 ): Promise<{ ok: boolean; validation?: any; error?: string }> {
   try {
+    const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/agt/invoices/validate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(document),
+      headers,
+      body: JSON.stringify({ companyId, document }),
     });
     const data = await res.json();
     return { ok: res.ok, validation: data.validation, error: data.error };

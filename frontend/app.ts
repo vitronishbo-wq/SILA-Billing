@@ -276,11 +276,10 @@ import {
 } from './ui/posCatalogView';
 import {
   formatPlanLabelPt,
-  MasterAdminTab,
+  type MasterAdminTab,
   renderCancelInvoiceModal,
   renderCompanySwitcherDropdown,
   renderFriendlyGrowthModal,
-  renderMasterAdminModal,
   renderNewCompanyModal,
   renderTenantOnboardingView,
 } from './ui/multicompanyModals';
@@ -292,28 +291,11 @@ import {
   renderRbacTeamSection,
   renderTerminalLockScreen,
 } from './ui/rbacViews';
-import {
-  generateCatalogOrQuotePdfBytes,
-  generateDailySummaryPdfBytes,
-  generateInvoicePdfBytes,
-  generatePaymentReceiptPdfBytes,
-  type DailyOwnerSummaryPayload,
-  type PaymentReceiptPdfPayload,
+import type {
+  DailyOwnerSummaryPayload,
+  PaymentReceiptPdfPayload,
 } from '../src/core/pdfGenerator';
-import {
-  buildCatalogOrQuoteWhatsAppMessage,
-  buildCollectionReminderWhatsAppMessage,
-  buildDailyOwnerSummaryWhatsAppMessage,
-  buildDocumentWhatsAppMessage,
-  buildPaymentReceiptWhatsAppMessage,
-  buildWhatsAppUrl,
-  normalizeWhatsAppPhone,
-  resolveOwnerWhatsAppPhone,
-} from '../src/core/whatsappChannel';
-import {
-  renderWhatsAppShareModal,
-  type WhatsAppShareDraftState,
-} from './ui/whatsappShareModal';
+import type { WhatsAppShareDraftState } from './ui/whatsappShareModal';
 import {
   buildFinancialIntelligenceSnapshot,
   type FinancialIntelligenceSnapshot,
@@ -336,52 +318,24 @@ import {
   speakPortugueseGuidance,
   stopVoiceGuidance,
 } from './ui/voiceGuidance';
-import {
-  applyStagedCustomerImportBatch,
-  applyStagedProductImportBatch,
-  buildSampleCustomersCsv,
-  buildSampleCustomersXlsx,
-  buildSampleProductsCsv,
-  buildSampleProductsXlsx,
-  parseSpreadsheetFileBytes,
-  prepareCustomerImportBatch,
-  prepareProductImportBatch,
-  type ImportDuplicateMode,
-  type ParsedSpreadsheetResult,
-  type StagedCustomerImportBatch,
-  type StagedProductImportBatch,
+import type {
+  ImportDuplicateMode,
+  ParsedSpreadsheetResult,
+  StagedCustomerImportBatch,
+  StagedProductImportBatch,
 } from '../src/core/spreadsheetImport';
-import {
-  renderQuickOnboardingModal,
-  type ImportPreviewFilter,
-  type QuickOnboardingModalMode,
-  type QuickWizardStep,
-  type UndoableCustomerImportRecord,
-  type UndoableProductImportRecord,
+import type {
+  ImportPreviewFilter,
+  QuickOnboardingModalMode,
+  QuickWizardStep,
+  UndoableCustomerImportRecord,
+  UndoableProductImportRecord,
 } from './ui/quickOnboardingWizard';
-import {
-  type AccountantAuditCategory,
-  type AccountantMonthlyPackage,
-  buildAccountantAuditTrail,
-  buildAccountantMonthlyPackage,
-  buildAccountantMonthlyZipPackage,
-  buildAccountantMonthOptions,
-  buildAuditTrailCsv,
-  buildAuditTrailExcelBytes,
-  buildAuxiliaryMapsExcelBytes,
-  buildCancelledRectifiedCsv,
-  buildCancelledRectifiedExcelBytes,
-  buildVatCsv,
-  buildVatExcelBytes,
-  buildWithholdingCsv,
-  buildWithholdingExcelBytes,
-  resolveAccountantMonthScope,
+import type {
+  AccountantAuditCategory,
+  AccountantMonthlyPackage,
 } from '../src/core/accountantEngine';
-import {
-  type AccountantWorkspaceTab,
-  renderAccountantMonthlyDossierHtml,
-  renderAccountantWorkspaceHtml,
-} from './ui/accountantWorkspace';
+import type { AccountantWorkspaceTab } from './ui/accountantWorkspace';
 import {
   analyzePrePushSyncConflicts,
   buildSyncBaselinesFromRecords,
@@ -1023,8 +977,92 @@ export class SilaBillingApp {
   private accountantWorkspaceNotice: string | null = null;
   private pendingPostUnlockModule: ActiveModule | null = null;
 
+  // Módulos pesados carregados sob demanda (Code Splitting sem fragmentar o core inicial)
+  private masterGovernanceMod: typeof import('./ui/masterGovernanceModal') | null = null;
+  private masterGovernanceLoadPromise: Promise<typeof import('./ui/masterGovernanceModal')> | null = null;
+  private whatsappPdfBundle: {
+    pdf: typeof import('../src/core/pdfGenerator');
+    wa: typeof import('../src/core/whatsappChannel');
+    modal: typeof import('./ui/whatsappShareModal');
+  } | null = null;
+  private whatsappPdfLoadPromise: Promise<{
+    pdf: typeof import('../src/core/pdfGenerator');
+    wa: typeof import('../src/core/whatsappChannel');
+    modal: typeof import('./ui/whatsappShareModal');
+  }> | null = null;
+  private quickImportBundle: {
+    importer: typeof import('../src/core/spreadsheetImport');
+    wizard: typeof import('./ui/quickOnboardingWizard');
+  } | null = null;
+  private quickImportLoadPromise: Promise<{
+    importer: typeof import('../src/core/spreadsheetImport');
+    wizard: typeof import('./ui/quickOnboardingWizard');
+  }> | null = null;
+  private accountantBundle: {
+    engine: typeof import('../src/core/accountantEngine');
+    ui: typeof import('./ui/accountantWorkspace');
+  } | null = null;
+  private accountantLoadPromise: Promise<{
+    engine: typeof import('../src/core/accountantEngine');
+    ui: typeof import('./ui/accountantWorkspace');
+  }> | null = null;
+
   constructor(root: HTMLElement) {
     this.root = root;
+  }
+
+  private async ensureMasterGovernanceMod(): Promise<typeof import('./ui/masterGovernanceModal')> {
+    if (this.masterGovernanceMod) return this.masterGovernanceMod;
+    if (!this.masterGovernanceLoadPromise) {
+      this.masterGovernanceLoadPromise = import('./ui/masterGovernanceModal').then((mod) => {
+        this.masterGovernanceMod = mod;
+        return mod;
+      });
+    }
+    return this.masterGovernanceLoadPromise;
+  }
+
+  private async ensureWhatsappPdfBundle() {
+    if (this.whatsappPdfBundle) return this.whatsappPdfBundle;
+    if (!this.whatsappPdfLoadPromise) {
+      this.whatsappPdfLoadPromise = Promise.all([
+        import('../src/core/pdfGenerator'),
+        import('../src/core/whatsappChannel'),
+        import('./ui/whatsappShareModal'),
+      ]).then(([pdf, wa, modal]) => {
+        this.whatsappPdfBundle = { pdf, wa, modal };
+        return this.whatsappPdfBundle;
+      });
+    }
+    return this.whatsappPdfLoadPromise;
+  }
+
+  private async ensureQuickImportBundle() {
+    if (this.quickImportBundle) return this.quickImportBundle;
+    if (!this.quickImportLoadPromise) {
+      this.quickImportLoadPromise = Promise.all([
+        import('../src/core/spreadsheetImport'),
+        import('./ui/quickOnboardingWizard'),
+      ]).then(([importer, wizard]) => {
+        this.quickImportBundle = { importer, wizard };
+        return this.quickImportBundle;
+      });
+    }
+    return this.quickImportLoadPromise;
+  }
+
+  private async ensureAccountantBundle() {
+    if (this.accountantBundle) return this.accountantBundle;
+    if (!this.accountantLoadPromise) {
+      this.accountantLoadPromise = Promise.all([
+        import('../src/core/accountantEngine'),
+        import('./ui/accountantWorkspace'),
+      ]).then(([engine, ui]) => {
+        this.accountantBundle = { engine, ui };
+        return this.accountantBundle;
+      });
+    }
+    return this.accountantLoadPromise;
   }
 
   private getViewerIdentity(): WorkspaceViewerIdentity | null {
@@ -4759,7 +4797,8 @@ export class SilaBillingApp {
   }
 
   private syncWhatsAppShareModalDom(): void {
-    if (!this.whatsappShareDraft) return;
+    if (!this.whatsappShareDraft || !this.whatsappPdfBundle) return;
+    const { normalizeWhatsAppPhone, buildWhatsAppUrl } = this.whatsappPdfBundle.wa;
     const norm = normalizeWhatsAppPhone(this.whatsappShareDraft.phoneInput);
     const href = buildWhatsAppUrl(norm.digits, this.whatsappShareDraft.messageText);
     const linkEl = document.getElementById('whatsapp-open-link') as HTMLAnchorElement | null;
@@ -4782,7 +4821,7 @@ export class SilaBillingApp {
     }
   }
 
-  private openWhatsAppForInvoice(invoiceId?: string): void {
+  private async openWhatsAppForInvoice(invoiceId?: string): Promise<void> {
     const inv =
       (invoiceId ? this.invoices.find((i) => i.id === invoiceId) : null) ||
       (this.lastEmitted && (!invoiceId || this.lastEmitted.id === invoiceId)
@@ -4790,6 +4829,7 @@ export class SilaBillingApp {
         : null);
     if (!inv) return;
 
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
     const cust = inv.customerId
       ? this.customers.find((c) => c.id === inv.customerId) || null
       : null;
@@ -4797,12 +4837,12 @@ export class SilaBillingApp {
     const customerAddress = inv.customerAddress || cust?.address || '';
     const customerEmail = inv.customerEmail || cust?.email || '';
 
-    const pdfBytes = generateInvoicePdfBytes(inv, this.settings.company, {
+    const pdfBytes = pdf.generateInvoicePdfBytes(inv, this.settings.company, {
       customerAddress,
       customerPhone,
       customerEmail,
     });
-    const messageText = buildDocumentWhatsAppMessage(inv, this.settings.company);
+    const messageText = wa.buildDocumentWhatsAppMessage(inv, this.settings.company);
     const pdfFileName = `${this.sanitizePdfFilename(inv.number)}.pdf`;
 
     this.whatsappShareDraft = {
@@ -4822,9 +4862,10 @@ export class SilaBillingApp {
     this.render();
   }
 
-  private openWhatsAppForPaymentProof(proof: PaymentReceiptPdfPayload): void {
-    const pdfBytes = generatePaymentReceiptPdfBytes(proof, this.settings.company);
-    const messageText = buildPaymentReceiptWhatsAppMessage(proof, this.settings.company);
+  private async openWhatsAppForPaymentProof(proof: PaymentReceiptPdfPayload): Promise<void> {
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
+    const pdfBytes = pdf.generatePaymentReceiptPdfBytes(proof, this.settings.company);
+    const messageText = wa.buildPaymentReceiptWhatsAppMessage(proof, this.settings.company);
     const pdfFileName = `${this.sanitizePdfFilename(proof.receiptNumber)}.pdf`;
 
     this.whatsappShareDraft = {
@@ -4844,7 +4885,7 @@ export class SilaBillingApp {
     this.render();
   }
 
-  private openWhatsAppPaymentProofForInvoice(invoiceId: string): void {
+  private async openWhatsAppPaymentProofForInvoice(invoiceId: string): Promise<void> {
     const inv = this.invoices.find((i) => i.id === invoiceId);
     if (!inv || inv.status === 'cancelled' || inv.amountReceived <= 0) return;
     const cust = inv.customerId
@@ -4876,10 +4917,10 @@ export class SilaBillingApp {
         },
       ],
     };
-    this.openWhatsAppForPaymentProof(proof);
+    await this.openWhatsAppForPaymentProof(proof);
   }
 
-  private openWhatsAppCollectionForCustomer(customerId: string): void {
+  private async openWhatsAppCollectionForCustomer(customerId: string): Promise<void> {
     const cust = this.customers.find((c) => c.id === customerId);
     if (!cust) return;
     const openInvoices = this.invoices
@@ -4894,14 +4935,15 @@ export class SilaBillingApp {
       .sort((a, b) => a.issuedAtIso.localeCompare(b.issuedAtIso));
     if (openInvoices.length === 0) return;
 
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
     const totalDue = roundKz(openInvoices.reduce((acc, i) => acc + (i.amountDue || 0), 0));
     const leadInvoice = openInvoices[0]!;
-    const pdfBytes = generateInvoicePdfBytes(leadInvoice, this.settings.company, {
+    const pdfBytes = pdf.generateInvoicePdfBytes(leadInvoice, this.settings.company, {
       customerAddress: cust.address,
       customerPhone: cust.phone,
       customerEmail: cust.email,
     });
-    const messageText = buildCollectionReminderWhatsAppMessage(
+    const messageText = wa.buildCollectionReminderWhatsAppMessage(
       { customer: cust, openInvoices },
       this.settings.company
     );
@@ -4927,8 +4969,9 @@ export class SilaBillingApp {
     this.render();
   }
 
-  private openWhatsAppForQuote(): void {
+  private async openWhatsAppForQuote(): Promise<void> {
     if (this.cart.length === 0) return;
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
     const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
     const cust =
       this.selectedCustomerId && this.selectedCustomerId !== directCustId
@@ -4938,7 +4981,7 @@ export class SilaBillingApp {
     const referenceCode = `ORC-${now.slice(0, 10).replace(/-/g, '')}-${String(Math.floor(100 + Math.random() * 900))}`;
     const totals = calculateInvoiceTotals(this.cart, this.globalDiscountPct);
 
-    const pdfBytes = generateCatalogOrQuotePdfBytes(
+    const pdfBytes = pdf.generateCatalogOrQuotePdfBytes(
       {
         mode: 'QUOTE',
         referenceCode,
@@ -4951,7 +4994,7 @@ export class SilaBillingApp {
       },
       this.settings.company
     );
-    const messageText = buildCatalogOrQuoteWhatsAppMessage(
+    const messageText = wa.buildCatalogOrQuoteWhatsAppMessage(
       {
         mode: 'QUOTE',
         referenceCode,
@@ -4981,7 +5024,8 @@ export class SilaBillingApp {
     this.render();
   }
 
-  private openWhatsAppForCatalog(): void {
+  private async openWhatsAppForCatalog(): Promise<void> {
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
     let catalogProducts = this.products.filter((p) => p.active !== false);
     let filterLabel = '';
     if (this.activeModule === 'PRODUCTS') {
@@ -5002,7 +5046,7 @@ export class SilaBillingApp {
 
     const now = new Date().toISOString();
     const referenceCode = `CAT-${now.slice(0, 10).replace(/-/g, '')}`;
-    const pdfBytes = generateCatalogOrQuotePdfBytes(
+    const pdfBytes = pdf.generateCatalogOrQuotePdfBytes(
       {
         mode: 'CATALOG',
         referenceCode,
@@ -5012,7 +5056,7 @@ export class SilaBillingApp {
       },
       this.settings.company
     );
-    const messageText = buildCatalogOrQuoteWhatsAppMessage(
+    const messageText = wa.buildCatalogOrQuoteWhatsAppMessage(
       {
         mode: 'CATALOG',
         referenceCode,
@@ -5039,7 +5083,8 @@ export class SilaBillingApp {
     this.render();
   }
 
-  private openWhatsAppForDailySummary(): void {
+  private async openWhatsAppForDailySummary(): Promise<void> {
+    const { pdf, wa } = await this.ensureWhatsappPdfBundle();
     const now = new Date().toISOString();
     const todayIso = now.slice(0, 10);
     const todaySalesAll = this.invoices.filter(
@@ -5128,8 +5173,8 @@ export class SilaBillingApp {
       topProducts,
     };
 
-    const pdfBytes = generateDailySummaryPdfBytes(summary, this.settings.company);
-    const messageText = buildDailyOwnerSummaryWhatsAppMessage(summary, this.settings.company);
+    const pdfBytes = pdf.generateDailySummaryPdfBytes(summary, this.settings.company);
+    const messageText = wa.buildDailyOwnerSummaryWhatsAppMessage(summary, this.settings.company);
     const pdfFileName = `Resumo_Diario_${todayIso}.pdf`;
 
     this.whatsappShareDraft = {
@@ -5137,7 +5182,7 @@ export class SilaBillingApp {
       title: `Resumo Diário para Proprietário (${todayIso.split('-').reverse().join('/')})`,
       subtitle: `Faturado: ${formatKzNumber(totalSalesGross)} Kz · ${validSales.length} documento(s)`,
       recipientLabel: 'Proprietário / Gerência',
-      phoneInput: resolveOwnerWhatsAppPhone(this.settings.company),
+      phoneInput: wa.resolveOwnerWhatsAppPhone(this.settings.company),
       messageText,
       pdfFileName,
       pdfBytes,
@@ -6019,6 +6064,9 @@ export class SilaBillingApp {
         if (!this.canAccessModule('ACCOUNTANT')) return;
         this.activeModule = 'ACCOUNTANT';
         this.forceDesktopView = true;
+        void this.ensureAccountantBundle().then(() => {
+          if (this.activeModule === 'ACCOUNTANT') this.render();
+        });
         void this.refreshAccountantPortfolio();
         this.render();
         break;
@@ -6261,6 +6309,9 @@ export class SilaBillingApp {
         this.showCompanyDropdown = false;
         this.showMasterAdminModal = true;
         this.masterAdminError = null;
+        void this.ensureMasterGovernanceMod().then(() => {
+          if (this.showMasterAdminModal) this.render();
+        });
         this.render();
         if (this.user && this.isOnline) {
           await this.refreshMasterAdminData();
@@ -6447,7 +6498,7 @@ export class SilaBillingApp {
         if (!id) break;
         const targetSummary = this.getMergedAdminCompanies().find((c) => c.id === id);
         if (this.user && this.isOnline && targetSummary) {
-          if (this.backendHealth?.hasServiceAccount) {
+          if (this.systemStatusData?.firestore?.hasExplicitCredentials || this.backendHealth?.firestoreReachable) {
             void logPlatformSupportAccess(id, targetSummary.shortName);
           } else if (isPlatformAdminEmail(this.user.email)) {
             void logPlatformSupportAccessClient(id, targetSummary.shortName);
@@ -6596,7 +6647,12 @@ export class SilaBillingApp {
           }
         }
         if (mod === 'SYNC') this.refreshBackendHealth();
-        if (mod === 'ACCOUNTANT') void this.refreshAccountantPortfolio();
+        if (mod === 'ACCOUNTANT') {
+          void this.ensureAccountantBundle().then(() => {
+            if (this.activeModule === 'ACCOUNTANT') this.render();
+          });
+          void this.refreshAccountantPortfolio();
+        }
         this.scheduleDraftSave();
         this.render();
         break;
@@ -9035,35 +9091,35 @@ export class SilaBillingApp {
       }
       case 'whatsapp-invoice': {
         const targetId = id || target.dataset.invoiceId || '';
-        this.openWhatsAppForInvoice(targetId || undefined);
+        await this.openWhatsAppForInvoice(targetId || undefined);
         break;
       }
       case 'whatsapp-payment-proof': {
         const targetId = id || target.dataset.invoiceId || '';
         if (targetId) {
-          this.openWhatsAppPaymentProofForInvoice(targetId);
+          await this.openWhatsAppPaymentProofForInvoice(targetId);
         }
         break;
       }
       case 'whatsapp-last-payment-proof': {
         if (this.lastPaymentReceiptProof) {
-          this.openWhatsAppForPaymentProof(this.lastPaymentReceiptProof);
+          await this.openWhatsAppForPaymentProof(this.lastPaymentReceiptProof);
         }
         break;
       }
       case 'whatsapp-collection': {
         const custId = id || target.dataset.customerId || '';
         if (custId) {
-          this.openWhatsAppCollectionForCustomer(custId);
+          await this.openWhatsAppCollectionForCustomer(custId);
         }
         break;
       }
       case 'whatsapp-quote': {
-        this.openWhatsAppForQuote();
+        await this.openWhatsAppForQuote();
         break;
       }
       case 'whatsapp-catalog': {
-        this.openWhatsAppForCatalog();
+        await this.openWhatsAppForCatalog();
         break;
       }
       case 'whatsapp-daily-summary': {
@@ -9076,7 +9132,7 @@ export class SilaBillingApp {
         ) {
           return;
         }
-        this.openWhatsAppForDailySummary();
+        await this.openWhatsAppForDailySummary();
         break;
       }
       case 'close-whatsapp-share-modal': {
@@ -9312,8 +9368,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-zip': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
-        const zip = buildAccountantMonthlyZipPackage({ pkg, invoices: this.invoices });
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
+        const zip = engine.buildAccountantMonthlyZipPackage({ pkg, invoices: this.invoices });
         this.triggerBinaryDownload(zip.bytes, zip.filename, 'application/zip');
         this.accountantWorkspaceNotice = `Pacote mensal ${zip.filename} exportado (${zip.includedFiles.length} ficheiros).`;
         this.render();
@@ -9321,7 +9378,8 @@ export class SilaBillingApp {
       }
       case 'export-accountant-saft': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
         triggerBrowserDownload(pkg.saftResult.xml, pkg.saftResult.filename, 'application/xml;charset=utf-8');
         this.accountantWorkspaceNotice = `SAF-T (AO) ${pkg.saftResult.filename} exportado.`;
         this.render();
@@ -9329,14 +9387,16 @@ export class SilaBillingApp {
       }
       case 'export-accountant-dossier': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
         this.triggerAccountantDossierPrint(pkg);
         break;
       }
       case 'export-accountant-vat-xlsx': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
-        const bytes = buildVatExcelBytes(pkg.vatReport, this.settings.company);
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
+        const bytes = engine.buildVatExcelBytes(pkg.vatReport, this.settings.company);
         this.triggerBinaryDownload(
           bytes,
           `Mapa_IVA_${pkg.scope.yearMonth}.xlsx`,
@@ -9346,9 +9406,10 @@ export class SilaBillingApp {
       }
       case 'export-accountant-vat-csv': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
         triggerBrowserDownload(
-          buildVatCsv(pkg.vatReport, this.settings.company),
+          engine.buildVatCsv(pkg.vatReport, this.settings.company),
           `Mapa_IVA_${pkg.scope.yearMonth}.csv`,
           'text/csv;charset=utf-8'
         );
@@ -9356,8 +9417,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-wht-xlsx': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
-        const bytes = buildWithholdingExcelBytes(pkg.withholdingReport, this.settings.company);
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
+        const bytes = engine.buildWithholdingExcelBytes(pkg.withholdingReport, this.settings.company);
         this.triggerBinaryDownload(
           bytes,
           `Mapa_Retencoes_${pkg.scope.yearMonth}.xlsx`,
@@ -9367,9 +9429,10 @@ export class SilaBillingApp {
       }
       case 'export-accountant-wht-csv': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
         triggerBrowserDownload(
-          buildWithholdingCsv(pkg.withholdingReport, this.settings.company),
+          engine.buildWithholdingCsv(pkg.withholdingReport, this.settings.company),
           `Mapa_Retencoes_${pkg.scope.yearMonth}.csv`,
           'text/csv;charset=utf-8'
         );
@@ -9377,8 +9440,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-cancelled-xlsx': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
-        const bytes = buildCancelledRectifiedExcelBytes(
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
+        const bytes = engine.buildCancelledRectifiedExcelBytes(
           pkg.cancelledRectified,
           this.settings.company
         );
@@ -9391,9 +9455,10 @@ export class SilaBillingApp {
       }
       case 'export-accountant-cancelled-csv': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
         triggerBrowserDownload(
-          buildCancelledRectifiedCsv(pkg.cancelledRectified, this.settings.company),
+          engine.buildCancelledRectifiedCsv(pkg.cancelledRectified, this.settings.company),
           `Anulados_Rectificados_${pkg.scope.yearMonth}.csv`,
           'text/csv;charset=utf-8'
         );
@@ -9401,8 +9466,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-aux-xlsx': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const pkg = this.buildCurrentAccountantPackage();
-        const bytes = buildAuxiliaryMapsExcelBytes(
+        const { engine } = await this.ensureAccountantBundle();
+        const pkg = this.buildCurrentAccountantPackage(engine);
+        const bytes = engine.buildAuxiliaryMapsExcelBytes(
           pkg.auxiliaryMaps,
           pkg.withholdingReport,
           this.settings.company
@@ -9416,8 +9482,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-audit-xlsx': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const scope = resolveAccountantMonthScope(this.accountantYearMonth);
-        const items = buildAccountantAuditTrail({
+        const { engine } = await this.ensureAccountantBundle();
+        const scope = engine.resolveAccountantMonthScope(this.accountantYearMonth);
+        const items = engine.buildAccountantAuditTrail({
           securityAuditLogs: this.securityAuditLogs,
           products: this.products,
           customers: this.customers,
@@ -9430,7 +9497,7 @@ export class SilaBillingApp {
         });
         const label =
           this.accountantAuditPeriodMode === 'MONTH' ? scope.labelPt : 'Todo o Histórico';
-        const bytes = buildAuditTrailExcelBytes(items, this.settings.company, label);
+        const bytes = engine.buildAuditTrailExcelBytes(items, this.settings.company, label);
         this.triggerBinaryDownload(
           bytes,
           `Auditoria_Contabilidade_${scope.yearMonth}.xlsx`,
@@ -9440,8 +9507,9 @@ export class SilaBillingApp {
       }
       case 'export-accountant-audit-csv': {
         if (!this.canAccessModule('ACCOUNTANT')) return;
-        const scope = resolveAccountantMonthScope(this.accountantYearMonth);
-        const items = buildAccountantAuditTrail({
+        const { engine } = await this.ensureAccountantBundle();
+        const scope = engine.resolveAccountantMonthScope(this.accountantYearMonth);
+        const items = engine.buildAccountantAuditTrail({
           securityAuditLogs: this.securityAuditLogs,
           products: this.products,
           customers: this.customers,
@@ -9455,7 +9523,7 @@ export class SilaBillingApp {
         const label =
           this.accountantAuditPeriodMode === 'MONTH' ? scope.labelPt : 'Todo o Histórico';
         triggerBrowserDownload(
-          buildAuditTrailCsv(items, this.settings.company, label),
+          engine.buildAuditTrailCsv(items, this.settings.company, label),
           `Auditoria_Contabilidade_${scope.yearMonth}.csv`,
           'text/csv;charset=utf-8'
         );
@@ -9541,6 +9609,9 @@ export class SilaBillingApp {
         this.quickCashPrinterNotice = null;
         this.quickProductDefaultIvaRate =
           this.activeCompany.profile?.taxRegime === 'GERAL' ? 14 : 0;
+        void this.ensureQuickImportBundle().then(() => {
+          if (this.quickOnboardingMode) this.render();
+        });
         this.render();
         break;
       }
@@ -9551,6 +9622,9 @@ export class SilaBillingApp {
         this.quickProductImportNotice = null;
         this.quickProductDefaultIvaRate =
           this.activeCompany.profile?.taxRegime === 'GERAL' ? 14 : 0;
+        void this.ensureQuickImportBundle().then(() => {
+          if (this.quickOnboardingMode) this.render();
+        });
         this.render();
         break;
       }
@@ -9559,6 +9633,9 @@ export class SilaBillingApp {
         this.quickOnboardingMode = 'IMPORT_CUSTOMERS';
         this.quickCustomerImportError = null;
         this.quickCustomerImportNotice = null;
+        void this.ensureQuickImportBundle().then(() => {
+          if (this.quickOnboardingMode) this.render();
+        });
         this.render();
         break;
       }
@@ -9587,8 +9664,9 @@ export class SilaBillingApp {
         break;
       }
       case 'download-products-template-xlsx': {
+        const { importer } = await this.ensureQuickImportBundle();
         const regime = this.activeCompany.profile?.taxRegime || 'GERAL';
-        const bytes = buildSampleProductsXlsx(regime);
+        const bytes = importer.buildSampleProductsXlsx(regime);
         this.triggerBinaryDownload(
           bytes,
           'modelo-produtos-sila-billing.xlsx',
@@ -9597,13 +9675,15 @@ export class SilaBillingApp {
         break;
       }
       case 'download-products-template-csv': {
+        const { importer } = await this.ensureQuickImportBundle();
         const regime = this.activeCompany.profile?.taxRegime || 'GERAL';
-        const csv = buildSampleProductsCsv(regime);
+        const csv = importer.buildSampleProductsCsv(regime);
         triggerBrowserDownload(csv, 'modelo-produtos-sila-billing.csv', 'text/csv;charset=utf-8');
         break;
       }
       case 'download-customers-template-xlsx': {
-        const bytes = buildSampleCustomersXlsx();
+        const { importer } = await this.ensureQuickImportBundle();
+        const bytes = importer.buildSampleCustomersXlsx();
         this.triggerBinaryDownload(
           bytes,
           'modelo-clientes-sila-billing.xlsx',
@@ -9612,7 +9692,8 @@ export class SilaBillingApp {
         break;
       }
       case 'download-customers-template-csv': {
-        const csv = buildSampleCustomersCsv();
+        const { importer } = await this.ensureQuickImportBundle();
+        const csv = importer.buildSampleCustomersCsv();
         triggerBrowserDownload(csv, 'modelo-clientes-sila-billing.csv', 'text/csv;charset=utf-8');
         break;
       }
@@ -9829,8 +9910,8 @@ export class SilaBillingApp {
   }
 
   private restageProductImportIfLoaded(): void {
-    if (!this.quickProductLastParsed || !this.activeCompany.id) return;
-    this.quickProductBatch = prepareProductImportBatch({
+    if (!this.quickProductLastParsed || !this.activeCompany.id || !this.quickImportBundle) return;
+    this.quickProductBatch = this.quickImportBundle.importer.prepareProductImportBatch({
       parsed: this.quickProductLastParsed,
       companyId: this.activeCompany.id,
       taxRegime: this.activeCompany.profile?.taxRegime || 'GERAL',
@@ -9843,8 +9924,8 @@ export class SilaBillingApp {
   }
 
   private restageCustomerImportIfLoaded(): void {
-    if (!this.quickCustomerLastParsed || !this.activeCompany.id) return;
-    this.quickCustomerBatch = prepareCustomerImportBatch({
+    if (!this.quickCustomerLastParsed || !this.activeCompany.id || !this.quickImportBundle) return;
+    this.quickCustomerBatch = this.quickImportBundle.importer.prepareCustomerImportBatch({
       parsed: this.quickCustomerLastParsed,
       companyId: this.activeCompany.id,
       existingCustomers: this.customers,
@@ -9860,7 +9941,8 @@ export class SilaBillingApp {
     this.render();
 
     try {
-      const applied = applyStagedProductImportBatch({
+      const { importer } = await this.ensureQuickImportBundle();
+      const applied = importer.applyStagedProductImportBatch({
         batch: this.quickProductBatch,
         existingProducts: this.products,
       });
@@ -9965,7 +10047,8 @@ export class SilaBillingApp {
     this.render();
 
     try {
-      const applied = applyStagedCustomerImportBatch({
+      const { importer } = await this.ensureQuickImportBundle();
+      const applied = importer.applyStagedCustomerImportBatch({
         batch: this.quickCustomerBatch,
         existingCustomers: this.customers,
       });
@@ -11199,8 +11282,9 @@ export class SilaBillingApp {
       this.quickProductImportError = null;
       this.quickProductImportNotice = null;
       try {
+        const { importer } = await this.ensureQuickImportBundle();
         const ab = await file.arrayBuffer();
-        const parsed = await parseSpreadsheetFileBytes({
+        const parsed = await importer.parseSpreadsheetFileBytes({
           fileName: file.name,
           bytes: new Uint8Array(ab),
         });
@@ -11223,8 +11307,9 @@ export class SilaBillingApp {
       this.quickCustomerImportError = null;
       this.quickCustomerImportNotice = null;
       try {
+        const { importer } = await this.ensureQuickImportBundle();
         const ab = await file.arrayBuffer();
-        const parsed = await parseSpreadsheetFileBytes({
+        const parsed = await importer.parseSpreadsheetFileBytes({
           fileName: file.name,
           bytes: new Uint8Array(ab),
         });
@@ -16146,7 +16231,7 @@ export class SilaBillingApp {
         }
         ${
           this.showMasterAdminModal
-            ? renderMasterAdminModal({
+            ? this.renderMasterAdminModalOrLoader({
                 isSignedIn: Boolean(this.user),
                 isAuthenticating: this.isAuthenticatingAdmin,
                 userEmail: this.user?.email || '',
@@ -16215,7 +16300,7 @@ export class SilaBillingApp {
       ${
         !this.forceDesktopView
           ? isUnassigned && this.activeModule !== 'SYNC'
-            ? `<div class="no-print flex md:hidden h-dvh w-screen flex-col overflow-hidden sila-bg-grid-light text-slate-900">
+            ? `<div class="no-print flex md:hidden min-h-dvh w-full flex-col overflow-x-hidden sila-bg-grid-light text-slate-900">
                 <header class="min-h-12 py-1.5 px-3 safe-area-top sila-shell-bar text-white border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
                   <div class="flex items-center gap-2 min-w-0">
                     ${renderSilaGeometricMark('w-4 h-4 text-blue-400')}
@@ -16248,7 +16333,7 @@ export class SilaBillingApp {
                     }
                   </div>
                 </header>
-                <div class="flex-1 overflow-y-auto">
+                <div class="flex-1">
                   ${
                     this.isBooting
                       ? this.renderBooting()
@@ -16596,7 +16681,7 @@ export class SilaBillingApp {
       }
       ${
         this.showMasterAdminModal
-          ? renderMasterAdminModal({
+          ? this.renderMasterAdminModalOrLoader({
               isSignedIn: Boolean(this.user),
               isAuthenticating: this.isAuthenticatingAdmin,
               userEmail: this.user?.email || '',
@@ -16660,48 +16745,59 @@ export class SilaBillingApp {
             )
           : ''
       }
-      ${this.whatsappShareDraft ? renderWhatsAppShareModal(this.whatsappShareDraft) : ''}
+      ${
+        this.whatsappShareDraft && this.whatsappPdfBundle
+          ? this.whatsappPdfBundle.modal.renderWhatsAppShareModal(this.whatsappShareDraft)
+          : ''
+      }
       ${
         this.quickOnboardingMode && !this.isTerminalLocked()
-          ? renderQuickOnboardingModal({
-              mode: this.quickOnboardingMode,
-              step: this.quickWizardStep,
-              hasActiveCompany: !this.requiresCompanyOnboarding && Boolean(this.activeCompany.id),
-              activeCompany: this.activeCompany,
-              settings: this.settings,
-              productsCount: this.products.length,
-              customersCount: this.customers.length,
-              openCashSession: this.getActiveOpenCashSession(),
-              isSignedIn: Boolean(this.user),
-              isOnline: this.isOnline,
-              showCreateCompanyForm: this.quickWizardShowCreateCompany,
-              isCreatingCompany: this.isCreatingCompany,
-              companyFormError: this.quickWizardCompanyError,
-              productBatch: this.quickProductBatch,
-              productDuplicateMode: this.quickProductDuplicateMode,
-              productDefaultIvaRate: this.quickProductDefaultIvaRate,
-              productPreviewFilter: this.quickProductPreviewFilter,
-              productPreviewPage: this.quickProductPreviewPage,
-              productImportError: this.quickProductImportError,
-              productImportNotice: this.quickProductImportNotice,
-              isCommittingProducts: this.isCommittingProductImport,
-              lastUndoableProductImport: this.undoableProductImport,
-              customerBatch: this.quickCustomerBatch,
-              customerDuplicateMode: this.quickCustomerDuplicateMode,
-              customerPreviewFilter: this.quickCustomerPreviewFilter,
-              customerPreviewPage: this.quickCustomerPreviewPage,
-              customerImportError: this.quickCustomerImportError,
-              customerImportNotice: this.quickCustomerImportNotice,
-              isCommittingCustomers: this.isCommittingCustomerImport,
-              lastUndoableCustomerImport: this.undoableCustomerImport,
-              cashPrinterError: this.quickCashPrinterError,
-              cashPrinterNotice: this.quickCashPrinterNotice,
-              canCreateCompany: true,
-              canManageProducts: this.canManageCatalog(),
-              canImportCustomers: this.hasPerm('customers_create') || this.hasPerm('customers_manage'),
-              canManageSettings: this.canManageCompanySettings(),
-              canOperateCash: this.hasPerm('cash_own_shift') || this.hasPerm('cash_all_shifts'),
-            })
+          ? this.quickImportBundle
+            ? this.quickImportBundle.wizard.renderQuickOnboardingModal({
+                mode: this.quickOnboardingMode,
+                step: this.quickWizardStep,
+                hasActiveCompany: !this.requiresCompanyOnboarding && Boolean(this.activeCompany.id),
+                activeCompany: this.activeCompany,
+                settings: this.settings,
+                productsCount: this.products.length,
+                customersCount: this.customers.length,
+                openCashSession: this.getActiveOpenCashSession(),
+                isSignedIn: Boolean(this.user),
+                isOnline: this.isOnline,
+                showCreateCompanyForm: this.quickWizardShowCreateCompany,
+                isCreatingCompany: this.isCreatingCompany,
+                companyFormError: this.quickWizardCompanyError,
+                productBatch: this.quickProductBatch,
+                productDuplicateMode: this.quickProductDuplicateMode,
+                productDefaultIvaRate: this.quickProductDefaultIvaRate,
+                productPreviewFilter: this.quickProductPreviewFilter,
+                productPreviewPage: this.quickProductPreviewPage,
+                productImportError: this.quickProductImportError,
+                productImportNotice: this.quickProductImportNotice,
+                isCommittingProducts: this.isCommittingProductImport,
+                lastUndoableProductImport: this.undoableProductImport,
+                customerBatch: this.quickCustomerBatch,
+                customerDuplicateMode: this.quickCustomerDuplicateMode,
+                customerPreviewFilter: this.quickCustomerPreviewFilter,
+                customerPreviewPage: this.quickCustomerPreviewPage,
+                customerImportError: this.quickCustomerImportError,
+                customerImportNotice: this.quickCustomerImportNotice,
+                isCommittingCustomers: this.isCommittingCustomerImport,
+                lastUndoableCustomerImport: this.undoableCustomerImport,
+                cashPrinterError: this.quickCashPrinterError,
+                cashPrinterNotice: this.quickCashPrinterNotice,
+                canCreateCompany: true,
+                canManageProducts: this.canManageCatalog(),
+                canImportCustomers: this.hasPerm('customers_create') || this.hasPerm('customers_manage'),
+                canManageSettings: this.canManageCompanySettings(),
+                canOperateCash: this.hasPerm('cash_own_shift') || this.hasPerm('cash_all_shifts'),
+              })
+            : (() => {
+                void this.ensureQuickImportBundle().then(() => {
+                  if (this.quickOnboardingMode) this.render();
+                });
+                return `<div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"><div class="bg-white rounded-xl border border-slate-200 px-6 py-4 text-sm font-medium text-slate-700 shadow-lg">A carregar assistente de importação...</div></div>`;
+              })()
           : ''
       }
       ${
@@ -16760,9 +16856,9 @@ export class SilaBillingApp {
                     showViralFooter
                   )}
                 </div>`
-              : this.accountantReportPrintJob
+              : this.accountantReportPrintJob && this.accountantBundle
                 ? `<div class="hidden print-only-container">
-                    ${renderAccountantMonthlyDossierHtml(
+                    ${this.accountantBundle.ui.renderAccountantMonthlyDossierHtml(
                       this.accountantReportPrintJob.pkg,
                       this.settings.company,
                       showViralFooter
@@ -16775,7 +16871,7 @@ export class SilaBillingApp {
 
   private renderBooting(): string {
     return `
-      <div class="h-full flex items-center justify-center text-xs text-slate-500">
+      <div class="min-h-48 h-full flex items-center justify-center p-6 text-sm text-slate-600">
         A inicializar base local IndexedDB...
       </div>
     `;
@@ -24700,8 +24796,8 @@ export class SilaBillingApp {
                 ${ICONS.shieldCheck}
                 <span>${bh?.ok ? 'Ativo' : 'Indisponível'}</span>
               </div>
-              <p class="text-[11px] text-slate-500 font-mono truncate" title="${escapeHtml(bh?.firestoreDatabaseId || '')}">
-                ${bh ? `DB: ${escapeHtml(bh.firestoreDatabaseId.slice(0, 22))}…` : 'Sem resposta /api/health'}
+              <p class="text-[11px] text-slate-500 font-mono truncate">
+                ${bh ? (bh.firestoreReachable ? 'Cloud verificada' : 'API operacional') : 'Sem resposta /api/health'}
               </p>
             </div>
           </section>
@@ -31702,9 +31798,29 @@ export class SilaBillingApp {
     }
   }
 
-  private buildCurrentAccountantPackage(): AccountantMonthlyPackage {
+  private renderMasterAdminModalOrLoader(
+    params: import('./ui/masterGovernanceModal').MasterGovernanceModalParams
+  ): string {
+    if (this.masterGovernanceMod) {
+      return this.masterGovernanceMod.renderMasterGovernanceModal(params);
+    }
+    void this.ensureMasterGovernanceMod().then(() => {
+      if (this.showMasterAdminModal) this.render();
+    });
+    return `
+      <div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl border border-slate-200 px-6 py-4 text-sm font-medium text-slate-700 shadow-lg">
+          A carregar painel administrativo...
+        </div>
+      </div>
+    `;
+  }
+
+  private buildCurrentAccountantPackage(
+    engine: typeof import('../src/core/accountantEngine')
+  ): AccountantMonthlyPackage {
     const companySeries = listarSeries({ companyId: this.activeCompany.id });
-    return buildAccountantMonthlyPackage({
+    return engine.buildAccountantMonthlyPackage({
       company: this.settings.company,
       invoices: this.invoices,
       products: this.products,
@@ -31721,7 +31837,18 @@ export class SilaBillingApp {
   }
 
   private renderAccountantWorkspace(): string {
-    const monthOptions = buildAccountantMonthOptions({
+    if (!this.accountantBundle) {
+      void this.ensureAccountantBundle().then(() => {
+        if (this.activeModule === 'ACCOUNTANT') this.render();
+      });
+      return `
+        <div class="flex-1 flex items-center justify-center p-8 text-sm text-slate-600">
+          A carregar Modo Contabilista...
+        </div>
+      `;
+    }
+    const { engine, ui } = this.accountantBundle;
+    const monthOptions = engine.buildAccountantMonthOptions({
       invoices: this.invoices,
       purchases: this.purchases,
       cashSessions: this.cashSessions,
@@ -31733,8 +31860,8 @@ export class SilaBillingApp {
     ) {
       this.accountantYearMonth = monthOptions[0]!.yearMonth;
     }
-    const pkg = this.buildCurrentAccountantPackage();
-    const auditItems = buildAccountantAuditTrail({
+    const pkg = this.buildCurrentAccountantPackage(engine);
+    const auditItems = engine.buildAccountantAuditTrail({
       securityAuditLogs: this.securityAuditLogs,
       products: this.products,
       customers: this.customers,
@@ -31746,7 +31873,7 @@ export class SilaBillingApp {
       canViewCostPrices: this.canViewCostPrices(),
     });
 
-    return renderAccountantWorkspaceHtml({
+    return ui.renderAccountantWorkspaceHtml({
       companyId: this.activeCompany.id,
       company: this.settings.company,
       activeTab: this.accountantSubTab,
@@ -31768,6 +31895,7 @@ export class SilaBillingApp {
     });
   }
 }
+
 
 
 

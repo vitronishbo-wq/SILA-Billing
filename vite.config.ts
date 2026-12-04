@@ -21,7 +21,7 @@ export default defineConfig((): UserConfig => {
           name: 'SILA-Billing',
           short_name: 'SILA-Billing',
           description:
-            'Plataforma comercial multiempresa de faturação POS térmico e A4 offline-first para Angola.',
+            'Programa de faturação para Angola preparado para conformidade fiscal e SAF-T (AO), com POS térmico 80mm, A4 e modo offline.',
           theme_color: '#0F172A',
           background_color: '#F8FAFC',
           display: 'standalone',
