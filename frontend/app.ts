@@ -44,7 +44,8 @@ import {
   validateCustomerForInvoiceEmission,
 } from '../src/core/customerValidator';
 import {
-  processProductPhotoTo96Px,
+  processProductPhoto,
+  type ProductPhotoFitMode,
   type ProductPhotoMimeType,
 } from '../src/core/productPhoto';
 import {
@@ -632,6 +633,8 @@ export class SilaBillingApp {
   private editingProductPhotoDraft: {
     blob: Blob;
     mimeType: ProductPhotoMimeType;
+    sizePx: number;
+    fitMode: ProductPhotoFitMode;
     previewUrl: string;
   } | null = null;
   private editingProductPhotoRemoved = false;
@@ -11797,7 +11800,7 @@ export class SilaBillingApp {
       const targetCompanyId = this.activeCompany.id;
       const targetProductId = this.editingProduct.id;
       try {
-        const processed = await processProductPhotoTo96Px(file);
+        const processed = await processProductPhoto(file);
         if (
           this.activeCompany.id !== targetCompanyId ||
           !this.editingProduct ||
@@ -11813,6 +11816,8 @@ export class SilaBillingApp {
         this.editingProductPhotoDraft = {
           blob: processed.blob,
           mimeType: processed.mimeType,
+          sizePx: processed.sizePx,
+          fitMode: processed.fitMode,
           previewUrl,
         };
         this.editingProductPhotoRemoved = false;
@@ -14731,7 +14736,11 @@ export class SilaBillingApp {
             this.activeCompany.id,
             updated.id,
             this.editingProductPhotoDraft.blob,
-            this.editingProductPhotoDraft.mimeType
+            this.editingProductPhotoDraft.mimeType,
+            {
+              sizePx: this.editingProductPhotoDraft.sizePx,
+              fitMode: this.editingProductPhotoDraft.fitMode,
+            }
           );
           if (savedPhotoOk) {
             this.setCachedProductPhotoUrl(updated.id, this.editingProductPhotoDraft.blob);
@@ -21425,10 +21434,10 @@ export class SilaBillingApp {
                         editorPhotoUrl
                           ? `<img
                               src="${escapeHtml(editorPhotoUrl)}"
-                              width="40"
-                              height="40"
+                              width="48"
+                              height="48"
                               alt=""
-                              class="w-10 h-10 rounded-md object-cover border border-slate-200 bg-white shrink-0"
+                              class="w-12 h-12 rounded-md object-contain p-0.5 border border-slate-200 bg-white shrink-0"
                             />`
                           : ''
                       }

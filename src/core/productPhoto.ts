@@ -3,17 +3,20 @@
  * - Aceita estritamente JPEG, PNG e WebP (<= 10 MB)
  * - Inspecciona cabeçalhos binários (primeiros 64 KB) antes de decodificar
  *   para bloquear resoluções extremas (> 6.000 px de lado ou > 25 MP) e cabeçalhos inválidos
- * - Redimensiona no cliente via <canvas> para 96×96 px (crop quadrado centrado HiDPI)
+ * - Redimensiona no cliente via <canvas> para 192×192 px com enquadramento contain proporcional
+ *   sobre fundo branco (preserva integralmente garrafas altas, embalagens quadradas e fotos horizontais)
  * - Exporta em WebP com fallback automático para JPEG (0 dependências externas)
  * - Nunca armazena na Cloud, SAF-T ou modelo Product
  */
 
-export const PRODUCT_PHOTO_TARGET_SIZE = 96;
+export const PRODUCT_PHOTO_TARGET_SIZE = 192;
 export const PRODUCT_PHOTO_MAX_INPUT_BYTES = 10 * 1024 * 1024; // 10 MiB
 export const PRODUCT_PHOTO_HEADER_READ_BYTES = 64 * 1024; // 64 KiB
 export const PRODUCT_PHOTO_MAX_SIDE_PX = 6000;
 export const PRODUCT_PHOTO_MAX_PIXELS = 25_000_000; // 25 MP
-export const PRODUCT_PHOTO_OUTPUT_QUALITY = 0.82;
+export const PRODUCT_PHOTO_OUTPUT_QUALITY = 0.84;
+
+export type ProductPhotoFitMode = 'contain' | 'crop';
 
 export const UNSUPPORTED_OR_CORRUPT_IMAGE_ERROR =
   'Formato de imagem não suportado neste dispositivo ou ficheiro corrompido. Utilize JPG, PNG ou WebP.';
@@ -297,26 +300,27 @@ export async function inspectAndValidateImageHeader(
   return header;
 }
 
-export interface SquareCropRect {
-  sx: number;
-  sy: number;
-  sw: number;
-  sh: number;
+export interface ContainDrawRect {
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
 }
 
-export function computeCenterSquareCrop(
+export function computeContainRect(
   srcWidth: number,
-  srcHeight: number
-): SquareCropRect {
+  srcHeight: number,
+  targetSize = PRODUCT_PHOTO_TARGET_SIZE
+): ContainDrawRect {
   const w = Math.max(1, Math.floor(srcWidth));
   const h = Math.max(1, Math.floor(srcHeight));
-  const side = Math.min(w, h);
-  return {
-    sx: Math.floor((w - side) / 2),
-    sy: Math.floor((h - side) / 2),
-    sw: side,
-    sh: side,
-  };
+  const size = Math.max(1, Math.floor(targetSize));
+  const scale = Math.min(size / w, size / h);
+  const dw = Math.max(1, Math.round(w * scale));
+  const dh = Math.max(1, Math.round(h * scale));
+  const dx = Math.floor((size - dw) / 2);
+  const dy = Math.floor((size - dh) / 2);
+  return { dx, dy, dw, dh };
 }
 
 function canvasToBlob(
@@ -402,9 +406,11 @@ async function decodeImageSource(file: Blob): Promise<{
   }
 }
 
-export async function processProductPhotoTo96Px(file: File | Blob): Promise<{
+export async function processProductPhoto(file: File | Blob): Promise<{
   blob: Blob;
   mimeType: ProductPhotoMimeType;
+  sizePx: number;
+  fitMode: ProductPhotoFitMode;
 }> {
   const check = validateProductPhotoFile({
     type: file.type,
@@ -429,7 +435,11 @@ export async function processProductPhotoTo96Px(file: File | Blob): Promise<{
       throw new Error(postDecodeCheck.error);
     }
 
-    const crop = computeCenterSquareCrop(decoded.width, decoded.height);
+    const rect = computeContainRect(
+      decoded.width,
+      decoded.height,
+      PRODUCT_PHOTO_TARGET_SIZE
+    );
     const canvas = document.createElement('canvas');
     canvas.width = PRODUCT_PHOTO_TARGET_SIZE;
     canvas.height = PRODUCT_PHOTO_TARGET_SIZE;
@@ -445,14 +455,14 @@ export async function processProductPhotoTo96Px(file: File | Blob): Promise<{
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
       decoded.source,
-      crop.sx,
-      crop.sy,
-      crop.sw,
-      crop.sh,
       0,
       0,
-      PRODUCT_PHOTO_TARGET_SIZE,
-      PRODUCT_PHOTO_TARGET_SIZE
+      decoded.width,
+      decoded.height,
+      rect.dx,
+      rect.dy,
+      rect.dw,
+      rect.dh
     );
 
     const webpBlob = await canvasToBlob(
@@ -461,7 +471,12 @@ export async function processProductPhotoTo96Px(file: File | Blob): Promise<{
       PRODUCT_PHOTO_OUTPUT_QUALITY
     );
     if (webpBlob && webpBlob.type === 'image/webp' && webpBlob.size > 0) {
-      return { blob: webpBlob, mimeType: 'image/webp' };
+      return {
+        blob: webpBlob,
+        mimeType: 'image/webp',
+        sizePx: PRODUCT_PHOTO_TARGET_SIZE,
+        fitMode: 'contain',
+      };
     }
 
     const jpegBlob = await canvasToBlob(
@@ -470,7 +485,12 @@ export async function processProductPhotoTo96Px(file: File | Blob): Promise<{
       PRODUCT_PHOTO_OUTPUT_QUALITY
     );
     if (jpegBlob && jpegBlob.size > 0) {
-      return { blob: jpegBlob, mimeType: 'image/jpeg' };
+      return {
+        blob: jpegBlob,
+        mimeType: 'image/jpeg',
+        sizePx: PRODUCT_PHOTO_TARGET_SIZE,
+        fitMode: 'contain',
+      };
     }
 
     throw new Error('Não foi possível comprimir a fotografia selecionada.');

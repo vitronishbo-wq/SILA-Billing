@@ -145,7 +145,18 @@ export interface LocalProductPhotoRecord {
   productId: string;
   blob: Blob;
   mimeType: ProductPhotoMimeType;
+  sizePx?: number;
+  fitMode?: 'contain' | 'crop';
   updatedAtIso: string;
+}
+
+export function resolveProductPhotoVariant(
+  record: Pick<LocalProductPhotoRecord, 'fitMode' | 'sizePx'> | null | undefined
+): 'contain_192' | 'legacy_96' {
+  if (record && record.fitMode === 'contain') {
+    return 'contain_192';
+  }
+  return 'legacy_96';
 }
 
 export interface RegisterCompanyInput {
@@ -862,7 +873,8 @@ async function saveProductPhotoSafe(
   companyId: string,
   productId: string,
   blob: Blob,
-  mimeType: ProductPhotoMimeType
+  mimeType: ProductPhotoMimeType,
+  options?: { sizePx?: number; fitMode?: 'contain' | 'crop' }
 ): Promise<boolean> {
   const cid = String(companyId || '').trim();
   const pid = String(productId || '').trim();
@@ -876,6 +888,8 @@ async function saveProductPhotoSafe(
         productId: pid,
         blob,
         mimeType,
+        ...(typeof options?.sizePx === 'number' ? { sizePx: options.sizePx } : {}),
+        ...(options?.fitMode ? { fitMode: options.fitMode } : {}),
         updatedAtIso: new Date().toISOString(),
       };
       return new Promise<boolean>((resolve) => {
@@ -2328,8 +2342,9 @@ export const localDb = {
     companyId: string,
     productId: string,
     blob: Blob,
-    mimeType: ProductPhotoMimeType
-  ) => saveProductPhotoSafe(companyId, productId, blob, mimeType),
+    mimeType: ProductPhotoMimeType,
+    options?: { sizePx?: number; fitMode?: 'contain' | 'crop' }
+  ) => saveProductPhotoSafe(companyId, productId, blob, mimeType, options),
   deleteProductPhoto: (companyId: string, productId: string) =>
     deleteProductPhotoSafe(companyId, productId),
   deleteCompanyProductPhotos: (companyId: string) =>

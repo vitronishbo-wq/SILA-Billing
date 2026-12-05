@@ -156,6 +156,21 @@ function renderListStockCell(prod: Product): string {
   return `<span class="text-[11px] font-mono tabular-nums text-slate-700">${qty} ${escapeHtml(prod.unit)}</span>`;
 }
 
+function renderTouchCardStockStatus(prod: Product): string {
+  if (!prod.trackStock) {
+    return `<span class="text-slate-500">Disponível</span>`;
+  }
+  const qty = prod.stockQty ?? 0;
+  const minQty = prod.minStockQty ?? 0;
+  if (qty <= 0) {
+    return `<span class="text-red-700 font-medium tabular-nums">Sem stock</span>`;
+  }
+  if (qty <= minQty) {
+    return `<span class="text-amber-700 font-medium tabular-nums">Stock baixo · ${qty} ${escapeHtml(prod.unit)}</span>`;
+  }
+  return `<span class="text-slate-500 tabular-nums">Disponível · ${qty} ${escapeHtml(prod.unit)}</span>`;
+}
+
 export function renderCatalogProductCollection(params: {
   products: Product[];
   cart: CartDraftItem[];
@@ -171,14 +186,12 @@ export function renderCatalogProductCollection(params: {
     mode,
     action,
     isSuspended,
-    isSuggestion = false,
     photoUrls,
   } = params;
 
   if (mode === 'touch') {
-    const minCardHeightClass = isSuggestion ? 'min-h-[88px]' : 'min-h-[92px]';
     return `
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
         ${products
           .map((prod) => {
             const inCart = cart.find((c) => c.productId === prod.id);
@@ -190,44 +203,44 @@ export function renderCatalogProductCollection(params: {
                 data-action="${action}"
                 data-id="${escapeHtml(prod.id)}"
                 ${isSuspended ? 'disabled' : ''}
-                class="text-left p-2.5 rounded-lg border transition-colors ${minCardHeightClass} flex flex-col justify-between active:bg-slate-50 disabled:opacity-50 disabled:pointer-events-none ${
+                class="relative h-full p-2.5 rounded-lg border transition-colors flex flex-col justify-between text-center active:bg-slate-50 disabled:opacity-50 disabled:pointer-events-none ${
                   inCart
                     ? 'bg-white border-blue-600 ring-1 ring-blue-600/20'
                     : outOfStock
-                      ? 'bg-amber-50/25 border-amber-200 hover:border-amber-400'
+                      ? 'bg-amber-50/20 border-amber-200 hover:border-amber-400'
                       : 'bg-white border-slate-200 hover:border-blue-600'
                 }"
               >
-                <div class="flex items-center justify-between gap-1.5 w-full text-[11px] text-slate-600">
-                  <span class="font-mono truncate">${escapeHtml(prod.code)} · ${escapeHtml(prod.category || 'Geral')}</span>
-                  ${isSuggestion ? renderCardStockMeta(prod) : `<span class="tabular-nums shrink-0 text-slate-600">${formatCatalogIvaLabel(prod.ivaRate)}</span>`}
-                </div>
                 ${
-                  photoUrl
-                    ? `<div class="flex items-center gap-2 my-1 w-full min-w-0">
-                        <img
+                  inCart
+                    ? `<span class="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums leading-none">×${inCart.qty}</span>`
+                    : ''
+                }
+                <div class="w-full h-28 sm:h-32 rounded-md border border-slate-100 flex items-center justify-center p-1.5 overflow-hidden shrink-0 ${
+                  photoUrl ? 'bg-white' : 'bg-slate-50/70'
+                }">
+                  ${
+                    photoUrl
+                      ? `<img
                           src="${escapeHtml(photoUrl)}"
-                          width="44"
-                          height="44"
+                          width="192"
+                          height="192"
                           loading="lazy"
                           decoding="async"
                           alt=""
-                          class="w-11 h-11 rounded-md object-cover border border-slate-200/80 bg-slate-100 shrink-0"
-                        />
-                        <div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug min-w-0 flex-1">${escapeHtml(prod.name)}</div>
-                      </div>`
-                    : `<div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug my-1">${escapeHtml(prod.name)}</div>`
-                }
-                <div class="space-y-1 w-full pt-1 border-t border-slate-100">
-                  <div class="flex items-center justify-between gap-1 w-full">
-                    <span class="text-xs font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(prod.price)} Kz</span>
-                    ${
-                      inCart
-                        ? `<span class="text-[11px] font-mono font-bold text-blue-600 tabular-nums">×${inCart.qty}</span>`
-                        : ''
-                    }
+                          class="w-full h-full object-contain"
+                        />`
+                      : ''
+                  }
+                </div>
+                <div class="w-full flex-1 flex flex-col items-center justify-between pt-2.5 gap-1 min-w-0">
+                  <div class="w-full min-h-[2.25rem] flex items-center justify-center text-xs font-semibold text-slate-900 leading-snug">
+                    <span class="line-clamp-2">${escapeHtml(prod.name)}</span>
                   </div>
-                  ${!isSuggestion && prod.trackStock ? `<div class="flex items-center justify-between">${renderCardStockMeta(prod)}</div>` : ''}
+                  <div class="space-y-0.5 w-full">
+                    <div class="text-sm font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(prod.price)} Kz</div>
+                    <div class="text-[11px] leading-tight min-h-[1rem]">${renderTouchCardStockStatus(prod)}</div>
+                  </div>
                 </div>
               </button>
             `;
