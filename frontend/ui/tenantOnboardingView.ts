@@ -1,6 +1,4 @@
-import { VITRONIS_INSTITUTIONAL } from '../../src/core/types';
 import { renderGeometricWatermarkLayer, renderSilaGeometricMark } from './brandIdentity';
-import { ICONS } from './icons';
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -11,6 +9,10 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const PLUS_CIRCLE_ICON = `<svg class="w-[18px] h-[18px] shrink-0 text-blue-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>`;
+
+const LOG_IN_ICON = `<svg class="w-[18px] h-[18px] shrink-0 text-slate-800" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>`;
+
 export function renderTenantOnboardingView(params: {
   userEmail: string;
   isSignedIn: boolean;
@@ -19,98 +21,71 @@ export function renderTenantOnboardingView(params: {
   syncMessage: string | null;
 }): string {
   const { userEmail, isSignedIn, isOnline, isSyncing, syncMessage } = params;
+  const cloudAction = isSignedIn ? 'sync-now' : 'signin-google';
+  const cloudTitle = isSignedIn && userEmail ? `Conta Cloud: ${escapeHtml(userEmail)}` : '';
 
   return `
     <div class="relative min-h-full sila-bg-grid-light p-4 sm:p-8 flex items-start sm:items-center justify-center">
       ${renderGeometricWatermarkLayer('light', 'center')}
-      <div class="relative z-10 w-full max-w-xl my-auto bg-white border border-slate-200/90 rounded-xl p-5 sm:p-8 space-y-6 sila-card-elevated overflow-hidden">
-        <div class="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-blue-600/80 to-transparent" aria-hidden="true"></div>
-        <div class="space-y-2">
-          <div class="flex items-center gap-2 text-xs font-bold tracking-wide text-blue-600 uppercase">
-            ${renderSilaGeometricMark('w-4 h-4 text-slate-900')}
-            <span>SILA-Billing · Plataforma Multiempresa</span>
+      <div class="relative z-10 w-full max-w-[660px] my-auto bg-white border border-slate-200/80 rounded-2xl p-6 sm:p-10 space-y-6 sila-card-elevated">
+        <div class="text-center space-y-2.5">
+          <div class="inline-flex items-center justify-center gap-2 text-sm font-bold tracking-wider text-slate-900 uppercase">
+            ${renderSilaGeometricMark('w-5 h-5 text-blue-600')}
+            <span>SILA-BILLING</span>
           </div>
-          <h1 class="text-xl font-bold text-slate-900 tracking-tight">Cadastre ou sincronize a sua empresa</h1>
-          <p class="text-sm text-slate-600 leading-relaxed">
-            ${
-              isSignedIn
-                ? `A conta autenticada (<strong>${escapeHtml(userEmail)}</strong>) ainda não tem nenhuma empresa associada neste terminal. Crie a sua empresa com isolamento próprio ou sincronize empresas já registadas na Cloud.`
-                : 'Inicie o seu espaço empresarial isolado para emitir faturas térmicas POS 80mm e A4 com numeração própria.'
-            }
+          <h1 class="text-2xl sm:text-[26px] font-bold text-slate-900 tracking-tight">Vamos começar?</h1>
+          <p class="text-sm sm:text-base text-slate-500">
+            O seu espaço de facturação, simples e seguro.
           </p>
         </div>
 
         ${
           syncMessage
-            ? `<div class="p-3 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-800">${escapeHtml(syncMessage)}</div>`
+            ? `<div class="p-3 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-800 text-center">${escapeHtml(syncMessage)}</div>`
             : ''
         }
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm border-y border-slate-100 py-4 tabular-nums">
-          <div class="space-y-1">
-            <div class="font-semibold text-slate-900">1 NIF = 1 Empresa</div>
-            <div class="text-sm text-slate-600 leading-snug">Contribuinte único validado localmente e na Cloud.</div>
+        <div class="space-y-3.5">
+          <div class="bg-slate-50/90 border border-slate-200/80 rounded-xl p-4 sm:p-5 space-y-3.5">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2">
+                ${PLUS_CIRCLE_ICON}
+                <h2 class="text-sm sm:text-base font-semibold text-slate-900">Criar nova empresa</h2>
+              </div>
+              <p class="text-sm text-slate-600">Configure a sua empresa e comece a facturar.</p>
+            </div>
+            <button
+              type="button"
+              data-action="open-new-company-modal"
+              class="w-full h-11 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-semibold transition-colors cursor-pointer"
+            >Começar</button>
           </div>
-          <div class="space-y-1">
-            <div class="font-semibold text-slate-900">Série 000001</div>
-            <div class="text-sm text-slate-600 leading-snug">Numeração, clientes e catálogo 100% isolados.</div>
-          </div>
-          <div class="space-y-1">
-            <div class="font-semibold text-slate-900">POS 80mm &amp; A4</div>
-            <div class="text-sm text-slate-600 leading-snug">Operação imediata offline-first e sincronização segura.</div>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            data-action="open-quick-onboarding-wizard"
-            class="h-11 px-4 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 flex items-center gap-1.5 whitespace-nowrap"
-          >
-            ${ICONS.play}
-            <span>Entrada Rápida (&lt; 10 min)</span>
-          </button>
 
           <button
             type="button"
-            data-action="open-new-company-modal"
-            class="h-11 px-4 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+            data-action="${cloudAction}"
+            ${cloudTitle ? `title="${cloudTitle}"` : ''}
+            ${!isOnline || isSyncing ? 'disabled' : ''}
+            class="w-full text-left bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 sm:p-5 space-y-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
-            ${ICONS.plus}
-            <span>Cadastrar Nova Empresa</span>
+            <div class="flex items-center gap-2">
+              ${LOG_IN_ICON}
+              <span class="text-sm sm:text-base font-semibold text-slate-900">Já tenho uma empresa</span>
+            </div>
+            <p class="text-sm text-slate-600">${
+              isSyncing
+                ? 'A sincronizar empresas na Cloud...'
+                : 'Entrar ou sincronizar uma empresa existente.'
+            }</p>
           </button>
-
-          ${
-            isSignedIn
-              ? `<button
-                  type="button"
-                  data-action="sync-now"
-                  ${!isOnline || isSyncing ? 'disabled' : ''}
-                  class="h-11 px-3.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  ${ICONS.refresh}
-                  <span>${isSyncing ? 'A procurar na Cloud...' : 'Procurar empresas na Cloud'}</span>
-                </button>
-                <button
-                  type="button"
-                  data-action="signout-google"
-                  class="h-11 px-3.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                >Trocar de conta</button>`
-              : `<button
-                  type="button"
-                  data-action="signin-google"
-                  ${!isOnline ? 'disabled' : ''}
-                  class="h-11 px-3.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-                >Já tenho empresa na Cloud (Entrar)</button>`
-          }
         </div>
 
-        <div class="pt-3 border-t border-slate-100 text-sm text-slate-500 leading-relaxed flex flex-wrap items-center justify-between gap-2">
-          <span>
-            SILA-Billing · Dependência institucional de <span class="text-slate-700 font-medium">${escapeHtml(VITRONIS_INSTITUTIONAL.legalName)}</span> · Cidade-Alta, ${escapeHtml(VITRONIS_INSTITUTIONAL.city)} · ${escapeHtml(VITRONIS_INSTITUTIONAL.website)}
-          </span>
-          <button type="button" data-action="open-privacy-policy" class="text-blue-600 hover:underline font-medium">Política de Privacidade</button>
-        </div>
+        <footer class="pt-4 border-t border-slate-100 text-center space-y-2 text-sm text-slate-500">
+          <div>SILA-Billing · VITRONIS — Robótica e Controle, Serviços, LDA</div>
+          <div>
+            <button type="button" data-action="open-privacy-policy" class="text-slate-600 hover:text-slate-900 hover:underline font-medium cursor-pointer">Política de Privacidade</button>
+          </div>
+        </footer>
       </div>
     </div>
   `;

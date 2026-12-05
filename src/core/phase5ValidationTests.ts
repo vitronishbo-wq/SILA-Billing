@@ -2233,7 +2233,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       );
     }
 
-    // 2. Onboarding (Desktop & Mobile) e Bloqueio em modo offline com identidade geométrica
+    // 2. Onboarding (Desktop & Mobile) e Bloqueio em modo offline com identidade geométrica e layout minimalista (2 entradas)
     const onboardingHtml = renderTenantOnboardingView({
       userEmail: '',
       isSignedIn: false,
@@ -2245,8 +2245,31 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       onboardingHtml.includes('sila-bg-grid-light') &&
         onboardingHtml.includes('sila-watermark-layer') &&
         onboardingHtml.includes('sila-card-elevated') &&
-        onboardingHtml.includes('Cadastrar Nova Empresa'),
-      'Onboarding deve apresentar micro-grelha clara, selo geométrico e cartão elevado funcionando offline'
+        onboardingHtml.includes('Vamos começar?') &&
+        onboardingHtml.includes('Criar nova empresa') &&
+        onboardingHtml.includes('data-action="open-new-company-modal"') &&
+        onboardingHtml.includes('Começar') &&
+        onboardingHtml.includes('Já tenho uma empresa') &&
+        onboardingHtml.includes('data-action="signin-google"') &&
+        onboardingHtml.includes('SILA-Billing · VITRONIS — Robótica e Controle, Serviços, LDA') &&
+        onboardingHtml.includes('data-action="open-privacy-policy"') &&
+        !onboardingHtml.includes('open-quick-onboarding-wizard') &&
+        !onboardingHtml.includes('1 NIF = 1 Empresa'),
+      'Onboarding deve apresentar selo geométrico, cartão elevado, apenas as 2 entradas principais e rodapé institucional em modo offline'
+    );
+
+    const onboardingSignedInHtml = renderTenantOnboardingView({
+      userEmail: 'gestor@empresa.ao',
+      isSignedIn: true,
+      isOnline: true,
+      isSyncing: false,
+      syncMessage: null,
+    });
+    assert(
+      onboardingSignedInHtml.includes('data-action="sync-now"') &&
+        onboardingSignedInHtml.includes('data-action="open-new-company-modal"') &&
+        onboardingSignedInHtml.includes('Já tenho uma empresa'),
+      'Onboarding autenticado deve ligar "Já tenho uma empresa" ao fluxo de sincronização Cloud existente'
     );
 
     const compRecord = {
