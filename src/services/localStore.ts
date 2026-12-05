@@ -152,9 +152,9 @@ export interface LocalProductPhotoRecord {
 
 export function resolveProductPhotoVariant(
   record: Pick<LocalProductPhotoRecord, 'fitMode' | 'sizePx'> | null | undefined
-): 'contain_192' | 'legacy_96' {
+): 'contain_320' | 'contain_192' | 'legacy_96' {
   if (record && record.fitMode === 'contain') {
-    return 'contain_192';
+    return (record.sizePx ?? 0) >= 320 ? 'contain_320' : 'contain_192';
   }
   return 'legacy_96';
 }

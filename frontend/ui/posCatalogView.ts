@@ -203,7 +203,7 @@ export function renderCatalogProductCollection(params: {
                 data-action="${action}"
                 data-id="${escapeHtml(prod.id)}"
                 ${isSuspended ? 'disabled' : ''}
-                class="relative h-full p-2.5 rounded-lg border transition-colors flex flex-col justify-between text-center active:bg-slate-50 disabled:opacity-50 disabled:pointer-events-none ${
+                class="relative h-full p-2 rounded-lg border transition-colors flex flex-col justify-between text-center active:bg-slate-50 disabled:opacity-50 disabled:pointer-events-none ${
                   inCart
                     ? 'bg-white border-blue-600 ring-1 ring-blue-600/20'
                     : outOfStock
@@ -213,18 +213,19 @@ export function renderCatalogProductCollection(params: {
               >
                 ${
                   inCart
-                    ? `<span class="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums leading-none">×${inCart.qty}</span>`
+                    ? `<span class="absolute top-1.5 right-1.5 z-10 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums leading-none">×${inCart.qty}</span>`
                     : ''
                 }
-                <div class="w-full h-28 sm:h-32 rounded-md border border-slate-100 flex items-center justify-center p-1.5 overflow-hidden shrink-0 ${
-                  photoUrl ? 'bg-white' : 'bg-slate-50/70'
-                }">
+                <div
+                  data-photo-slot="${escapeHtml(prod.id)}"
+                  class="w-full h-36 sm:h-44 rounded-md overflow-hidden flex items-center justify-center shrink-0 ${
+                    photoUrl ? 'bg-white' : 'bg-slate-50/70'
+                  }"
+                >
                   ${
                     photoUrl
                       ? `<img
                           src="${escapeHtml(photoUrl)}"
-                          width="192"
-                          height="192"
                           loading="lazy"
                           decoding="async"
                           alt=""
@@ -233,7 +234,7 @@ export function renderCatalogProductCollection(params: {
                       : ''
                   }
                 </div>
-                <div class="w-full flex-1 flex flex-col items-center justify-between pt-2.5 gap-1 min-w-0">
+                <div class="w-full flex-1 flex flex-col items-center justify-between pt-2 gap-1 min-w-0">
                   <div class="w-full min-h-[2.25rem] flex items-center justify-center text-xs font-semibold text-slate-900 leading-snug">
                     <span class="line-clamp-2">${escapeHtml(prod.name)}</span>
                   </div>

@@ -92,6 +92,8 @@ import {
 import {
   buildProductPhotoKey,
   computeContainRect,
+  computeProportionalFitSize,
+  detectNonBackgroundBounds,
   extractImageHeaderDimensions,
   inspectAndValidateImageHeader,
   processProductPhoto,
@@ -2079,12 +2081,13 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     });
     assert(
       touchHtml.includes('grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3') &&
-        touchHtml.includes('h-28 sm:h-32') &&
+        touchHtml.includes('h-36 sm:h-44') &&
+        touchHtml.includes('data-photo-slot="prod_excel_1"') &&
         touchHtml.includes('h-full') &&
         touchHtml.includes('data-action="add-to-cart"') &&
         touchHtml.includes('data-id="prod_excel_1"') &&
         touchHtml.includes('×2'),
-      'Modo Touch deve renderizar grelha tátil uniforme vertical com zona visual reservada, add-to-cart e badge ×qty'
+      'Modo Touch deve renderizar grelha tátil uniforme vertical com zona visual maximizada, add-to-cart e badge ×qty'
     );
   });
 
@@ -5217,9 +5220,9 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     );
   });
 
-  await test('5.26 Fotografias Locais de Artigo (192px Contain & Touch-Only): validação, geometria quadrada/vertical/horizontal, compatibilidade legada, IDB, sync Cloud e falha IDB', async () => {
-    // 1. Validação estrita de entrada, enquadramento contain proporcional (sem crop) e chave multiempresa
-    assert(PRODUCT_PHOTO_TARGET_SIZE === 192, 'Alvo de redimensionamento deve ser 192×192 px');
+  await test('5.26 Fotografias Locais de Artigo (320px Proporcional, Auto-Trim & Touch Visível-Only): validação, margens brancas/transparentes, compatibilidade legada e IDB', async () => {
+    // 1. Validação estrita de entrada, tamanho proporcional até 320 px, auto-trim seguro e chave multiempresa
+    assert(PRODUCT_PHOTO_TARGET_SIZE === 320, 'Alvo de redimensionamento deve ser até 320 px no lado maior');
     assert(!validateProductPhotoFile(null).valid, 'Ficheiro nulo deve ser rejeitado');
     assert(!validateProductPhotoFile({ type: 'image/jpeg', size: 0 }).valid, 'Ficheiro vazio deve ser rejeitado');
     assert(
@@ -5243,27 +5246,80 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       'WebP e JPEG com fallback de extensão móvel devem ser aceites'
     );
 
-    const containSquare = computeContainRect(1000, 1000);
+    const fitSquare = computeProportionalFitSize(1000, 1000);
     assert(
-      containSquare.dx === 0 && containSquare.dy === 0 && containSquare.dw === 192 && containSquare.dh === 192,
-      'Embalagem quadrada deve preencher integralmente 192×192 sem cortes'
+      fitSquare.width === 320 && fitSquare.height === 320,
+      'Embalagem quadrada deve escalar proporcionalmente para 320×320 sem cortes'
     );
-    const containBottle = computeContainRect(600, 1200);
+    const fitBottle = computeProportionalFitSize(600, 1200);
     assert(
-      containBottle.dx === 48 && containBottle.dy === 0 && containBottle.dw === 96 && containBottle.dh === 192,
-      'Garrafa alta (ex: Óleo) deve caber integralmente em altura (192px) centrada horizontalmente'
+      fitBottle.width === 160 && fitBottle.height === 320,
+      'Garrafa alta (ex: Óleo) deve escalar proporcionalmente para 160×320 sem faixas laterais desperdiçadas'
     );
-    const containWide = computeContainRect(1600, 800);
+    const fitWide = computeProportionalFitSize(1600, 800);
     assert(
-      containWide.dx === 0 && containWide.dy === 48 && containWide.dw === 192 && containWide.dh === 96,
-      'Fotografia horizontal deve caber integralmente em largura (192px) centrada verticalmente'
+      fitWide.width === 320 && fitWide.height === 160,
+      'Fotografia horizontal deve escalar proporcionalmente para 320×160'
+    );
+
+    // Auto-trim de margens brancas vazias de estúdio vs preservação de fundo colorido/real
+    const studioW = 100;
+    const studioH = 100;
+    const whiteStudioRgba = new Uint8ClampedArray(studioW * studioH * 4);
+    for (let i = 0; i < studioW * studioH; i += 1) {
+      whiteStudioRgba[i * 4] = 255;
+      whiteStudioRgba[i * 4 + 1] = 255;
+      whiteStudioRgba[i * 4 + 2] = 255;
+      whiteStudioRgba[i * 4 + 3] = 255;
+    }
+    // Garrafa centrada em x=[35..64], y=[10..89]
+    for (let y = 10; y <= 89; y += 1) {
+      for (let x = 35; x <= 64; x += 1) {
+        const off = (y * studioW + x) * 4;
+        whiteStudioRgba[off] = 190;
+        whiteStudioRgba[off + 1] = 120;
+        whiteStudioRgba[off + 2] = 20;
+        whiteStudioRgba[off + 3] = 255;
+      }
+    }
+    const trimmedStudio = detectNonBackgroundBounds(whiteStudioRgba, studioW, studioH);
+    assert(
+      trimmedStudio.sx >= 30 &&
+        trimmedStudio.sx <= 35 &&
+        trimmedStudio.sy >= 6 &&
+        trimmedStudio.sy <= 10 &&
+        trimmedStudio.sw <= 36 &&
+        trimmedStudio.sh <= 86,
+      'Auto-trim deve eliminar margem branca vazia ao redor da garrafa preservando respiro de ~2%'
+    );
+
+    const lifestyleRgba = new Uint8ClampedArray(studioW * studioH * 4);
+    for (let i = 0; i < studioW * studioH; i += 1) {
+      lifestyleRgba[i * 4] = 120;
+      lifestyleRgba[i * 4 + 1] = 85;
+      lifestyleRgba[i * 4 + 2] = 55;
+      lifestyleRgba[i * 4 + 3] = 255;
+    }
+    const keptLifestyle = detectNonBackgroundBounds(lifestyleRgba, studioW, studioH);
+    assert(
+      keptLifestyle.sx === 0 &&
+        keptLifestyle.sy === 0 &&
+        keptLifestyle.sw === studioW &&
+        keptLifestyle.sh === studioH,
+      'Foto com fundo real não-branco deve ser mantida integralmente sem trim'
+    );
+
+    const containBottle = computeContainRect(600, 1200, 320);
+    assert(
+      containBottle.dx === 80 && containBottle.dy === 0 && containBottle.dw === 160 && containBottle.dh === 320,
+      'computeContainRect mantém compatibilidade para cálculos quadrados quando necessário'
     );
     assert(
       buildProductPhotoKey('comp_A', 'prod_1') !== buildProductPhotoKey('comp_B', 'prod_1'),
       'Chave de foto deve isolar empresas diferentes mesmo com productId idêntico'
     );
 
-    // 2. UI Touch-Only: cartão vertical uniforme com object-contain, reserva neutra sem foto, badge ×qty, sem interruptor "Exibir imagens" e Modo Lista intacto
+    // 2. UI Touch-Only: cartão vertical uniforme com área maximizada h-36 sm:h-44, object-contain, data-photo-slot, reserva neutra sem foto, badge ×qty, sem interruptor "Exibir imagens"
     const touchProd1: Product = {
       id: 'prod_photo_1',
       companyId: 'comp_A',
@@ -5289,7 +5345,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       price: 1250,
       stockQty: 0,
     };
-    const photoMap = new Map<string, string>([['prod_photo_1', 'blob:http://localhost/oleo-192']]);
+    const photoMap = new Map<string, string>([['prod_photo_1', 'blob:http://localhost/oleo-320']]);
 
     const touchHtml = renderCatalogProductCollection({
       products: [touchProd1, touchProd2],
@@ -5314,9 +5370,10 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     const touchImgMatches = touchHtml.match(/<img\b/g) || [];
     assert(
       touchImgMatches.length === 1 &&
-        touchHtml.includes('blob:http://localhost/oleo-192') &&
-        touchHtml.includes('width="192"') &&
-        touchHtml.includes('height="192"') &&
+        touchHtml.includes('blob:http://localhost/oleo-320') &&
+        touchHtml.includes('data-photo-slot="prod_photo_1"') &&
+        touchHtml.includes('data-photo-slot="prod_photo_2"') &&
+        touchHtml.includes('h-36 sm:h-44') &&
         touchHtml.includes('object-contain') &&
         touchHtml.includes('loading="lazy"') &&
         touchHtml.includes('×2') &&
@@ -5324,7 +5381,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         touchHtml.includes('Disponível · 18 un') &&
         !touchHtml.includes('<svg') &&
         !touchHtml.includes('Exibir imagens'),
-      'Modo Touch deve exibir cartão vertical uniforme com object-contain 192×192, badge ×qty, stock discreto e zona reservada limpa sem ícones no artigo sem foto'
+      'Modo Touch deve exibir cartão vertical uniforme com área visual maximizada (h-36 sm:h-44), object-contain, data-photo-slot, badge ×qty e zona neutra limpa no artigo sem foto'
     );
 
     const listWithPhotoMapHtml = renderCatalogProductCollection({
@@ -5608,7 +5665,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         'Migração IndexedDB deve criar product_photos na versão seguinte sem perder dados existentes'
       );
 
-      // (b) Ciclo de vida + distinção não-destrutiva entre registo legado (96px sem fitMode) e novo (192px contain)
+      // (b) Ciclo de vida + distinção não-destrutiva entre registo legado (legacy_96), 192px e novo (contain_320)
       const readA1 = await localDb.getProductPhoto('comp_A', 'prod_existing');
       assert(
         readA1 !== null &&
@@ -5618,17 +5675,17 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         'Registo antigo sem fitMode deve continuar legível sem migração destrutiva e identificado como legacy_96'
       );
       await localDb.saveProductPhoto('comp_A', 'prod_existing', blobA2, 'image/jpeg', {
-        sizePx: 192,
+        sizePx: 320,
         fitMode: 'contain',
       });
       const batchA = await localDb.getProductPhotosForIds('comp_A', ['prod_existing', 'prod_missing']);
       assert(
         batchA.size === 1 &&
           batchA.get('prod_existing')?.mimeType === 'image/jpeg' &&
-          resolveProductPhotoVariant(batchA.get('prod_existing')) === 'contain_192' &&
-          batchA.get('prod_existing')?.sizePx === 192 &&
+          resolveProductPhotoVariant(batchA.get('prod_existing')) === 'contain_320' &&
+          batchA.get('prod_existing')?.sizePx === 320 &&
           (await batchA.get('prod_existing')!.blob.text()) === 'jpeg-a2',
-        'Atualização explícita deve substituir blob anterior e marcar contain_192'
+        'Atualização explícita deve substituir blob anterior e marcar contain_320'
       );
 
       // (c) Não-interferência com modelo Product / Sync Cloud: actualizar preço/stock via saveProduct mantém fingerprint fiscal e preserva foto local
@@ -5994,11 +6051,13 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         'Bitmap pós-decode com dimensões <= 0 deve ser rejeitado (sem fallback 1×1) e libertado com close()'
       );
 
-      // Caso C: Simulação completa de canvas 192×192 contain (garrafa alta 600×1200 com JPEG fallback, quadrada 1000×1000 e horizontal 1600×800 em WebP)
+      // Caso C: Simulação completa de canvas proporcional até 320 px (garrafa alta 600×1200 com JPEG fallback, quadrada 1000×1000 e horizontal 1600×800 em WebP)
       let mockBitmapSize = { w: 600, h: 1200 };
       let supportWebp = false;
       const drawCalls: Array<{
         fillStyle: string;
+        canvasW: number;
+        canvasH: number;
         args: unknown[];
       }> = [];
       (globalThis as Record<string, unknown>).createImageBitmap = async () => ({
@@ -6008,16 +6067,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       });
       (globalThis as Record<string, unknown>).document = {
         createElement: () => {
-          const ctxState = {
-            fillStyle: '',
-            imageSmoothingEnabled: false,
-            imageSmoothingQuality: 'low',
-            fillRect: () => {},
-            drawImage: (...args: unknown[]) => {
-              drawCalls.push({ fillStyle: ctxState.fillStyle, args });
-            },
-          };
-          return {
+          const canvasObj = {
             width: 0,
             height: 0,
             getContext: () => ctxState,
@@ -6025,10 +6075,26 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
               if (mime === 'image/webp' && !supportWebp) {
                 cb(null);
               } else {
-                cb(new Blob(['img-192-contain'], { type: mime }));
+                cb(new Blob(['img-320-contain'], { type: mime }));
               }
             },
           };
+          const ctxState = {
+            fillStyle: '',
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: 'low',
+            clearRect: () => {},
+            fillRect: () => {},
+            drawImage: (...args: unknown[]) => {
+              drawCalls.push({
+                fillStyle: ctxState.fillStyle,
+                canvasW: canvasObj.width,
+                canvasH: canvasObj.height,
+                args,
+              });
+            },
+          };
+          return canvasObj;
         },
       };
       const processedBottle = await processProductPhoto(
@@ -6045,25 +6111,21 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       );
       assert(
         processedBottle.mimeType === 'image/jpeg' &&
-          processedBottle.sizePx === 192 &&
+          processedBottle.sizePx === 320 &&
           processedBottle.fitMode === 'contain' &&
           processedSquare.mimeType === 'image/webp' &&
           processedHorizontal.mimeType === 'image/webp' &&
           drawCalls.length === 3 &&
           drawCalls[0]!.fillStyle === '#ffffff' &&
-          drawCalls[0]!.args[5] === 48 &&
-          drawCalls[0]!.args[6] === 0 &&
-          drawCalls[0]!.args[7] === 96 &&
-          drawCalls[0]!.args[8] === 192 &&
-          drawCalls[1]!.args[5] === 0 &&
-          drawCalls[1]!.args[6] === 0 &&
-          drawCalls[1]!.args[7] === 192 &&
-          drawCalls[1]!.args[8] === 192 &&
-          drawCalls[2]!.args[5] === 0 &&
-          drawCalls[2]!.args[6] === 48 &&
-          drawCalls[2]!.args[7] === 192 &&
-          drawCalls[2]!.args[8] === 96,
-        'Garrafa alta, embalagem quadrada e foto horizontal devem ser desenhadas em 192×192 contain sobre fundo branco em WebP/JPEG'
+          drawCalls[0]!.canvasW === 160 &&
+          drawCalls[0]!.canvasH === 320 &&
+          drawCalls[0]!.args[7] === 160 &&
+          drawCalls[0]!.args[8] === 320 &&
+          drawCalls[1]!.canvasW === 320 &&
+          drawCalls[1]!.canvasH === 320 &&
+          drawCalls[2]!.canvasW === 320 &&
+          drawCalls[2]!.canvasH === 160,
+        'Garrafa alta (160×320), embalagem quadrada (320×320) e foto horizontal (320×160) devem ser desenhadas proporcionalmente sem faixas extras'
       );
     } finally {
       if (origCreateImageBitmap === undefined) {
@@ -6078,7 +6140,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       }
     }
 
-    // 5. Verificação de contratos em frontend/app.ts: feedback parcial de falha, Escape/fecho, race no editor e troca rápida de empresa
+    // 5. Verificação de contratos em frontend/app.ts: feedback parcial de falha, Escape/fecho, race no editor, IntersectionObserver visível-only e troca rápida de empresa
     const appTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/app.ts'), 'utf8');
     assert(
       appTs.includes("Artigo guardado, mas não foi possível gravar a fotografia neste dispositivo.") &&
@@ -6107,12 +6169,20 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       'open-stock-movement-panel deve limpar o rascunho de foto ao fechar o editor'
     );
     const scheduleIdx = appTs.indexOf('private scheduleTouchCatalogPhotoLoad(');
-    const scheduleSlice = appTs.slice(scheduleIdx, scheduleIdx + 2500);
+    const scheduleSlice = appTs.slice(scheduleIdx, scheduleIdx + 4000);
     assert(
       scheduleSlice.includes('this.ensureProductPhotosLoaded(productIds, targetCompanyId)') &&
         scheduleSlice.includes('expectedCompanyId?: string') &&
-        scheduleSlice.includes('if (this.activeCompany.id === targetCompanyId)'),
-      'scheduleTouchCatalogPhotoLoad e ensureProductPhotosLoaded devem validar empresa activa nos microtasks e no finally'
+        scheduleSlice.includes('if (this.activeCompany.id === targetCompanyId)') &&
+        scheduleSlice.includes('this.applyLoadedPhotoToDomSlot(') &&
+        !scheduleSlice.includes('remainingBatch'),
+      'Carregamento Touch deve validar empresa activa, atualizar slot DOM directamente sem re-render e não carregar catálogo fechado em cadeia'
+    );
+    assert(
+      appTs.includes('this.scheduleVisibleTouchPhotoObserver()') &&
+        appTs.includes('new IntersectionObserver(') &&
+        appTs.includes('id="pos-touch-catalog-scroll"'),
+      'Catálogo Touch deve usar IntersectionObserver pós-paint apenas para os produtos visíveis/abertos na tela'
     );
   });
 

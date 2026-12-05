@@ -3,18 +3,18 @@
  * - Aceita estritamente JPEG, PNG e WebP (<= 10 MB)
  * - Inspecciona cabeçalhos binários (primeiros 64 KB) antes de decodificar
  *   para bloquear resoluções extremas (> 6.000 px de lado ou > 25 MP) e cabeçalhos inválidos
- * - Redimensiona no cliente via <canvas> para 192×192 px com enquadramento contain proporcional
- *   sobre fundo branco (preserva integralmente garrafas altas, embalagens quadradas e fotos horizontais)
+ * - Apara automaticamente margens brancas/transparentes vazias em fotos de estúdio (sem cortar o produto)
+ * - Redimensiona proporcionalmente no cliente via <canvas> até 320 px no lado maior (contain, sem faixas laterais extras)
  * - Exporta em WebP com fallback automático para JPEG (0 dependências externas)
  * - Nunca armazena na Cloud, SAF-T ou modelo Product
  */
 
-export const PRODUCT_PHOTO_TARGET_SIZE = 192;
+export const PRODUCT_PHOTO_TARGET_SIZE = 320;
 export const PRODUCT_PHOTO_MAX_INPUT_BYTES = 10 * 1024 * 1024; // 10 MiB
 export const PRODUCT_PHOTO_HEADER_READ_BYTES = 64 * 1024; // 64 KiB
 export const PRODUCT_PHOTO_MAX_SIDE_PX = 6000;
 export const PRODUCT_PHOTO_MAX_PIXELS = 25_000_000; // 25 MP
-export const PRODUCT_PHOTO_OUTPUT_QUALITY = 0.84;
+export const PRODUCT_PHOTO_OUTPUT_QUALITY = 0.85;
 
 export type ProductPhotoFitMode = 'contain' | 'crop';
 
@@ -307,6 +307,13 @@ export interface ContainDrawRect {
   dh: number;
 }
 
+export interface SourceCropBounds {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+}
+
 export function computeContainRect(
   srcWidth: number,
   srcHeight: number,
@@ -321,6 +328,163 @@ export function computeContainRect(
   const dx = Math.floor((size - dw) / 2);
   const dy = Math.floor((size - dh) / 2);
   return { dx, dy, dw, dh };
+}
+
+export function computeProportionalFitSize(
+  srcWidth: number,
+  srcHeight: number,
+  maxSide = PRODUCT_PHOTO_TARGET_SIZE
+): { width: number; height: number } {
+  const w = Math.max(1, Math.floor(srcWidth));
+  const h = Math.max(1, Math.floor(srcHeight));
+  const limit = Math.max(1, Math.floor(maxSide));
+  const scale = Math.min(limit / w, limit / h);
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
+function isNearWhiteOrTransparentPixel(
+  rgba: Uint8ClampedArray,
+  offset: number
+): boolean {
+  const a = rgba[offset + 3] ?? 0;
+  if (a <= 18) return true;
+  const r = rgba[offset] ?? 0;
+  const g = rgba[offset + 1] ?? 0;
+  const b = rgba[offset + 2] ?? 0;
+  const minC = Math.min(r, g, b);
+  const maxC = Math.max(r, g, b);
+  return minC >= 240 && maxC - minC <= 14;
+}
+
+export function detectNonBackgroundBounds(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): SourceCropBounds {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  if (w < 8 || h < 8 || rgba.length < w * h * 4) {
+    return { sx: 0, sy: 0, sw: w, sh: h };
+  }
+
+  // Só apara automaticamente quando a borda externa da foto for maioritariamente branca/transparente
+  let borderTotal = 0;
+  let borderBg = 0;
+  for (let x = 0; x < w; x += 1) {
+    borderTotal += 2;
+    if (isNearWhiteOrTransparentPixel(rgba, x * 4)) borderBg += 1;
+    if (isNearWhiteOrTransparentPixel(rgba, ((h - 1) * w + x) * 4)) borderBg += 1;
+  }
+  for (let y = 1; y < h - 1; y += 1) {
+    borderTotal += 2;
+    if (isNearWhiteOrTransparentPixel(rgba, y * w * 4)) borderBg += 1;
+    if (isNearWhiteOrTransparentPixel(rgba, (y * w + (w - 1)) * 4)) borderBg += 1;
+  }
+  if (borderTotal === 0 || borderBg / borderTotal < 0.85) {
+    return { sx: 0, sy: 0, sw: w, sh: h };
+  }
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y += 1) {
+    const rowOffset = y * w * 4;
+    for (let x = 0; x < w; x += 1) {
+      if (!isNearWhiteOrTransparentPixel(rgba, rowOffset + x * 4)) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (minX > maxX || minY > maxY) {
+    return { sx: 0, sy: 0, sw: w, sh: h };
+  }
+
+  const trimmedW = maxX - minX + 1;
+  const trimmedH = maxY - minY + 1;
+  if (trimmedW < w * 0.08 || trimmedH < h * 0.08) {
+    return { sx: 0, sy: 0, sw: w, sh: h };
+  }
+  if (trimmedW >= w * 0.96 && trimmedH >= h * 0.96) {
+    return { sx: 0, sy: 0, sw: w, sh: h };
+  }
+
+  const pad = Math.max(1, Math.round(Math.max(trimmedW, trimmedH) * 0.02));
+  const sx = Math.max(0, minX - pad);
+  const sy = Math.max(0, minY - pad);
+  const ex = Math.min(w, maxX + 1 + pad);
+  const ey = Math.min(h, maxY + 1 + pad);
+  return {
+    sx,
+    sy,
+    sw: Math.max(1, ex - sx),
+    sh: Math.max(1, ey - sy),
+  };
+}
+
+function resolveTrimmedSourceRect(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number
+): SourceCropBounds {
+  const full: SourceCropBounds = { sx: 0, sy: 0, sw: srcWidth, sh: srcHeight };
+  try {
+    const inspectSize = computeProportionalFitSize(srcWidth, srcHeight, 480);
+    const inspectCanvas = document.createElement('canvas');
+    inspectCanvas.width = inspectSize.width;
+    inspectCanvas.height = inspectSize.height;
+    const inspectCtx = inspectCanvas.getContext('2d');
+    if (!inspectCtx || typeof inspectCtx.getImageData !== 'function') {
+      return full;
+    }
+    inspectCtx.clearRect(0, 0, inspectSize.width, inspectSize.height);
+    inspectCtx.drawImage(
+      source,
+      0,
+      0,
+      srcWidth,
+      srcHeight,
+      0,
+      0,
+      inspectSize.width,
+      inspectSize.height
+    );
+    const imgData = inspectCtx.getImageData(
+      0,
+      0,
+      inspectSize.width,
+      inspectSize.height
+    );
+    const bounds = detectNonBackgroundBounds(
+      imgData.data,
+      inspectSize.width,
+      inspectSize.height
+    );
+    if (
+      bounds.sx === 0 &&
+      bounds.sy === 0 &&
+      bounds.sw === inspectSize.width &&
+      bounds.sh === inspectSize.height
+    ) {
+      return full;
+    }
+    const scaleX = srcWidth / inspectSize.width;
+    const scaleY = srcHeight / inspectSize.height;
+    const sx = Math.max(0, Math.floor(bounds.sx * scaleX));
+    const sy = Math.max(0, Math.floor(bounds.sy * scaleY));
+    const sw = Math.min(srcWidth - sx, Math.max(1, Math.round(bounds.sw * scaleX)));
+    const sh = Math.min(srcHeight - sy, Math.max(1, Math.round(bounds.sh * scaleY)));
+    return { sx, sy, sw, sh };
+  } catch {
+    return full;
+  }
 }
 
 function canvasToBlob(
@@ -435,14 +599,19 @@ export async function processProductPhoto(file: File | Blob): Promise<{
       throw new Error(postDecodeCheck.error);
     }
 
-    const rect = computeContainRect(
+    const srcRect = resolveTrimmedSourceRect(
+      decoded.source,
       decoded.width,
-      decoded.height,
+      decoded.height
+    );
+    const outSize = computeProportionalFitSize(
+      srcRect.sw,
+      srcRect.sh,
       PRODUCT_PHOTO_TARGET_SIZE
     );
     const canvas = document.createElement('canvas');
-    canvas.width = PRODUCT_PHOTO_TARGET_SIZE;
-    canvas.height = PRODUCT_PHOTO_TARGET_SIZE;
+    canvas.width = outSize.width;
+    canvas.height = outSize.height;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -450,19 +619,19 @@ export async function processProductPhoto(file: File | Blob): Promise<{
     }
 
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, PRODUCT_PHOTO_TARGET_SIZE, PRODUCT_PHOTO_TARGET_SIZE);
+    ctx.fillRect(0, 0, outSize.width, outSize.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
       decoded.source,
+      srcRect.sx,
+      srcRect.sy,
+      srcRect.sw,
+      srcRect.sh,
       0,
       0,
-      decoded.width,
-      decoded.height,
-      rect.dx,
-      rect.dy,
-      rect.dw,
-      rect.dh
+      outSize.width,
+      outSize.height
     );
 
     const webpBlob = await canvasToBlob(

@@ -639,6 +639,8 @@ export class SilaBillingApp {
   } | null = null;
   private editingProductPhotoRemoved = false;
   private editingProductPhotoError: string | null = null;
+  private touchPhotoObserver: IntersectionObserver | null = null;
+  private touchPhotoObserverRaf: number | null = null;
   private quickStockProductId: string | null = null;
   private quickStockAdjustInput = '';
   private confirmDeleteProductId: string | null = null;
@@ -4750,7 +4752,26 @@ export class SilaBillingApp {
     this.editingProductPhotoError = null;
   }
 
+  private disconnectTouchPhotoObserver(): void {
+    if (
+      this.touchPhotoObserverRaf !== null &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      cancelAnimationFrame(this.touchPhotoObserverRaf);
+    }
+    this.touchPhotoObserverRaf = null;
+    if (this.touchPhotoObserver) {
+      try {
+        this.touchPhotoObserver.disconnect();
+      } catch {
+        // Ignore observer cleanup errors
+      }
+      this.touchPhotoObserver = null;
+    }
+  }
+
   private clearProductPhotoRuntimeCache(): void {
+    this.disconnectTouchPhotoObserver();
     for (const url of this.productPhotoUrls.values()) {
       try {
         URL.revokeObjectURL(url);
@@ -4791,6 +4812,132 @@ export class SilaBillingApp {
       this.productPhotoUrls.delete(pid);
     }
     this.productPhotoLoadedIds.add(pid);
+  }
+
+  private applyLoadedPhotoToDomSlot(
+    productId: string,
+    photoUrl: string | undefined
+  ): void {
+    if (typeof document === 'undefined') return;
+    const slots = this.root.querySelectorAll<HTMLElement>('[data-photo-slot]');
+    for (const slot of slots) {
+      if (slot.dataset.photoSlot !== productId) continue;
+      if (photoUrl) {
+        slot.classList.remove('bg-slate-50/70');
+        slot.classList.add('bg-white');
+        const existingImg = slot.querySelector('img');
+        if (existingImg && existingImg.getAttribute('src') === photoUrl) {
+          continue;
+        }
+        const img = document.createElement('img');
+        img.src = photoUrl;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = '';
+        img.className = 'w-full h-full object-contain';
+        slot.replaceChildren(img);
+      } else {
+        slot.classList.remove('bg-white');
+        slot.classList.add('bg-slate-50/70');
+        if (slot.childElementCount > 0) {
+          slot.replaceChildren();
+        }
+      }
+    }
+  }
+
+  private scheduleVisibleTouchPhotoObserver(): void {
+    if (
+      this.isTerminalLocked() ||
+      this.requiresCompanyOnboarding ||
+      !this.activeCompany.id ||
+      this.catalogViewMode !== 'touch' ||
+      (this.activeModule !== 'NEW_POS' && this.activeModule !== 'NEW_A4') ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
+    this.disconnectTouchPhotoObserver();
+    this.touchPhotoObserverRaf = requestAnimationFrame(() => {
+      this.touchPhotoObserverRaf = null;
+      this.attachVisibleTouchPhotoObserver();
+    });
+  }
+
+  private attachVisibleTouchPhotoObserver(): void {
+    if (
+      this.isTerminalLocked() ||
+      this.requiresCompanyOnboarding ||
+      !this.activeCompany.id ||
+      this.catalogViewMode !== 'touch' ||
+      (this.activeModule !== 'NEW_POS' && this.activeModule !== 'NEW_A4')
+    ) {
+      return;
+    }
+    const slots = Array.from(
+      this.root.querySelectorAll<HTMLElement>('[data-photo-slot]')
+    );
+    if (slots.length === 0) return;
+
+    const targetCompanyId = this.activeCompany.id;
+    const unloadedSlots = slots.filter((slot) => {
+      const pid = slot.dataset.photoSlot || '';
+      if (!pid) return false;
+      if (this.productPhotoUrlsCompanyId !== targetCompanyId) return true;
+      return (
+        !this.productPhotoLoadedIds.has(pid) && !this.productPhotoPendingIds.has(pid)
+      );
+    });
+    if (unloadedSlots.length === 0) return;
+
+    const scrollRoot =
+      this.root.querySelector<HTMLElement>('#pos-touch-catalog-scroll') || null;
+
+    if (typeof IntersectionObserver === 'function') {
+      this.touchPhotoObserver = new IntersectionObserver(
+        (entries, obs) => {
+          if (
+            this.activeCompany.id !== targetCompanyId ||
+            this.isTerminalLocked() ||
+            this.catalogViewMode !== 'touch' ||
+            (this.activeModule !== 'NEW_POS' && this.activeModule !== 'NEW_A4')
+          ) {
+            obs.disconnect();
+            return;
+          }
+          const visibleIds: string[] = [];
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const el = entry.target as HTMLElement;
+            const pid = el.dataset.photoSlot || '';
+            obs.unobserve(el);
+            if (pid && !visibleIds.includes(pid)) {
+              visibleIds.push(pid);
+            }
+          }
+          if (visibleIds.length > 0) {
+            this.scheduleTouchCatalogPhotoLoad(visibleIds);
+          }
+        },
+        {
+          root: scrollRoot,
+          rootMargin: '60px',
+          threshold: 0.01,
+        }
+      );
+      for (const slot of unloadedSlots) {
+        this.touchPhotoObserver.observe(slot);
+      }
+      return;
+    }
+
+    const fallbackIds = unloadedSlots
+      .slice(0, 8)
+      .map((slot) => slot.dataset.photoSlot || '')
+      .filter(Boolean);
+    if (fallbackIds.length > 0) {
+      this.scheduleTouchCatalogPhotoLoad(fallbackIds);
+    }
   }
 
   private scheduleTouchCatalogPhotoLoad(productIds: string[]): void {
@@ -4847,7 +4994,6 @@ export class SilaBillingApp {
     if (uniqueMissing.length === 0) return;
 
     const visibleBatch = uniqueMissing.slice(0, 24);
-    const remainingBatch = uniqueMissing.slice(24);
     for (const id of visibleBatch) {
       this.productPhotoPendingIds.add(id);
     }
@@ -4876,33 +5022,32 @@ export class SilaBillingApp {
     if (
       foundAny &&
       this.activeCompany.id === targetCompanyId &&
-      !this.isTerminalLocked() &&
-      ((this.catalogViewMode === 'touch' &&
-        (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4')) ||
-        Boolean(this.editingProduct))
-    ) {
-      const activeEl =
-        typeof document !== 'undefined'
-          ? (document.activeElement as HTMLInputElement | HTMLTextAreaElement | null)
-          : null;
-      const activeId = activeEl?.id || '';
-      if (activeEl && activeId) {
-        const selStart =
-          'selectionStart' in activeEl && typeof activeEl.selectionStart === 'number'
-            ? activeEl.selectionStart
-            : null;
-        this.renderPreservingFocus(activeId, selStart);
-      } else {
-        this.render();
-      }
-    }
-
-    if (
-      remainingBatch.length > 0 &&
-      this.activeCompany.id === targetCompanyId &&
       !this.isTerminalLocked()
     ) {
-      void this.ensureProductPhotosLoaded(remainingBatch, targetCompanyId);
+      if (
+        this.catalogViewMode === 'touch' &&
+        (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4')
+      ) {
+        for (const id of visibleBatch) {
+          this.applyLoadedPhotoToDomSlot(id, this.productPhotoUrls.get(id));
+        }
+      }
+      if (this.editingProduct && visibleBatch.includes(this.editingProduct.id)) {
+        const activeEl =
+          typeof document !== 'undefined'
+            ? (document.activeElement as HTMLInputElement | HTMLTextAreaElement | null)
+            : null;
+        const activeId = activeEl?.id || '';
+        if (activeEl && activeId) {
+          const selStart =
+            'selectionStart' in activeEl && typeof activeEl.selectionStart === 'number'
+              ? activeEl.selectionStart
+              : null;
+          this.renderPreservingFocus(activeId, selStart);
+        } else {
+          this.render();
+        }
+      }
     }
   }
 
@@ -7639,7 +7784,7 @@ export class SilaBillingApp {
           this.editingProductMinStockInput = String(targetProd.minStockQty ?? 0);
           this.render();
           if (!this.productPhotoLoadedIds.has(targetProd.id)) {
-            void this.ensureProductPhotosLoaded([targetProd.id]);
+            void this.ensureProductPhotosLoaded([targetProd.id], this.activeCompany.id);
           }
           const prodNameInput = document.getElementById('product-form-name-input') as HTMLInputElement | null;
           prodNameInput?.focus();
@@ -16769,6 +16914,7 @@ export class SilaBillingApp {
   // ==================== RENDERIZAÇÃO MODULAR VANILLA JS ====================
 
   private render(): void {
+    this.disconnectTouchPhotoObserver();
     if (this.isTerminalLocked()) {
       const selectedLockMember =
         this.members.find((m) => m.id === this.lockSelectedMemberId) ||
@@ -17439,6 +17585,7 @@ export class SilaBillingApp {
                 : ''
       }
     `;
+    this.scheduleVisibleTouchPhotoObserver();
   }
 
   private renderBooting(): string {
@@ -17628,13 +17775,6 @@ export class SilaBillingApp {
     const posSearchResult = this.getPosProductSearchResult();
     const visibleProducts = posSearchResult.matches;
     const posSuggestions = posSearchResult.suggestions;
-
-    if (this.catalogViewMode === 'touch') {
-      const prioritizedList = visibleProducts.length > 0 ? visibleProducts : posSuggestions;
-      if (prioritizedList.length > 0) {
-        this.scheduleTouchCatalogPhotoLoad(prioritizedList.map((p) => p.id));
-      }
-    }
 
     const totals = calculateInvoiceTotals(this.cart, this.globalDiscountPct);
     const liveInvoice = this.buildLivePreviewInvoice();
@@ -17991,7 +18131,7 @@ export class SilaBillingApp {
               </div>
             </div>
 
-            <div class="flex-1 overflow-y-auto p-3">
+            <div id="pos-touch-catalog-scroll" class="flex-1 overflow-y-auto p-3">
               ${
                 visibleProducts.length === 0
                   ? posSuggestions.length > 0
