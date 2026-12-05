@@ -87,6 +87,9 @@ export class SilaBootController {
   private readonly onSubmitBound = (e: Event) => {
     void this.handleSubmit(e);
   };
+  private readonly onKeyDownBound = (e: KeyboardEvent) => {
+    this.handleKeyDown(e);
+  };
   private readonly onOnlineBound = () => {
     this.isOnline = true;
     if (!this.destroyed && !this.isBooting) {
@@ -133,6 +136,7 @@ export class SilaBootController {
     this.root.addEventListener('input', this.onInputBound);
     this.root.addEventListener('change', this.onChangeBound);
     this.root.addEventListener('submit', this.onSubmitBound);
+    window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('online', this.onOnlineBound);
     window.addEventListener('offline', this.onOfflineBound);
 
@@ -232,6 +236,7 @@ export class SilaBootController {
     this.root.removeEventListener('input', this.onInputBound);
     this.root.removeEventListener('change', this.onChangeBound);
     this.root.removeEventListener('submit', this.onSubmitBound);
+    window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('online', this.onOnlineBound);
     window.removeEventListener('offline', this.onOfflineBound);
   }
@@ -464,9 +469,57 @@ export class SilaBootController {
     });
   }
 
-  private syncPinInputDom(id: string, val: string): void {
-    const input = document.getElementById(id) as HTMLInputElement | null;
-    if (input) input.value = val;
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (this.destroyed || this.isBooting || !this.bundle || this.isUnlockingTerminal) return;
+    if (this.bundle.requiresCompanyOnboarding || !this.bundle.activeCompany.id) return;
+
+    const isDesktopFinePointer =
+      typeof window.matchMedia !== 'function' ||
+      window.matchMedia('(pointer: fine)').matches;
+    if (!isDesktopFinePointer) return;
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const pinInput = document.getElementById(
+      'terminal-unlock-pin-input'
+    ) as HTMLInputElement | null;
+    if (!pinInput || pinInput.disabled) return;
+
+    const rawTarget = (e.target as HTMLElement | null) || (document.activeElement as HTMLElement | null);
+    const tag = rawTarget?.tagName || '';
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      Boolean(rawTarget?.isContentEditable)
+    ) {
+      return;
+    }
+
+    if (/^\d$/.test(e.key)) {
+      e.preventDefault();
+      pinInput.focus();
+      if (this.lockPinInput.length < 6) {
+        this.lockPinInput += e.key;
+        pinInput.value = this.lockPinInput;
+      }
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      pinInput.focus();
+      if (this.lockPinInput.length > 0) {
+        this.lockPinInput = this.lockPinInput.slice(0, -1);
+        pinInput.value = this.lockPinInput;
+      }
+      return;
+    }
+
+    if (e.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
+      e.preventDefault();
+      pinInput.form?.requestSubmit();
+    }
   }
 
   private async handleClick(e: MouseEvent): Promise<void> {
@@ -490,31 +543,6 @@ export class SilaBootController {
         this.lockOwnerRecoveryVerifiedAtMs = 0;
         this.lockOwnerRecoveryVerifiedCompanyId = null;
         this.render();
-        break;
-      }
-      case 'lock-keypad-digit': {
-        if (!value || !/^\d$/.test(value)) break;
-        if (this.lockPinInput.length < 6) {
-          this.lockPinInput += value;
-          this.lockErrorMessage = null;
-          if (!this.lockErrorMessage) {
-            this.syncPinInputDom('terminal-unlock-pin-input', this.lockPinInput);
-          } else {
-            this.render();
-          }
-        }
-        break;
-      }
-      case 'lock-keypad-clear': {
-        this.lockPinInput = '';
-        this.lockErrorMessage = null;
-        this.render();
-        break;
-      }
-      case 'lock-keypad-backspace': {
-        this.lockPinInput = this.lockPinInput.slice(0, -1);
-        this.lockErrorMessage = null;
-        this.syncPinInputDom('terminal-unlock-pin-input', this.lockPinInput);
         break;
       }
       case 'lock-owner-recovery-open': {

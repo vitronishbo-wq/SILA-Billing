@@ -136,9 +136,9 @@ export function renderTerminalLockScreen(params: {
         </div>
       </header>
 
-      <!-- Cartão Único Central: Selector Ultra-Minimalista de Operador + PIN -->
+      <!-- Cartão Único Central: Fluxo nativo de 3 passos (Operador + PIN + Desbloquear) -->
       <main class="relative z-10 max-w-md w-full mx-auto my-auto py-4">
-        <section class="relative overflow-hidden bg-slate-900/95 border border-slate-800/90 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
+        <section class="relative overflow-hidden bg-slate-900/95 border border-slate-800/90 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl">
           <div class="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-blue-600/80 to-transparent" aria-hidden="true"></div>
           ${
             activeMembers.length === 0
@@ -146,6 +146,7 @@ export function renderTerminalLockScreen(params: {
                   Nenhum operador activo neste terminal. Contacte o Proprietário ou entre com a conta Google autorizada.
                 </div>`
               : `<div>
+                  <label for="lock-screen-member-select" class="block text-sm font-medium text-slate-300 mb-1.5">Operador</label>
                   <select
                     id="lock-screen-member-select"
                     aria-label="Operador"
@@ -341,7 +342,7 @@ export function renderTerminalLockScreen(params: {
                         : ''
                     }
 
-                    <form data-form="terminal-unlock-form" class="space-y-3">
+                    <form data-form="terminal-unlock-form" novalidate class="space-y-4">
                       <input type="hidden" name="memberId" value="${escapeHtml(selectedMember.id)}" />
                       <div>
                         <label for="terminal-unlock-pin-input" class="block text-sm font-medium text-slate-300 mb-1.5">Introduza o seu PIN (4 a 6 dígitos)</label>
@@ -350,50 +351,20 @@ export function renderTerminalLockScreen(params: {
                           name="pin"
                           id="terminal-unlock-pin-input"
                           inputmode="numeric"
+                          pattern="[0-9]*"
                           maxlength="6"
-                          required
                           ${lockStatus.locked ? 'disabled' : ''}
                           autocomplete="current-password"
                           value="${escapeHtml(pinInput)}"
                           placeholder="••••"
-                          class="w-full h-12 px-4 rounded-xl bg-slate-950 border border-slate-700 text-center text-2xl font-mono tracking-[0.45em] text-white focus:outline-none focus:border-blue-500"
+                          class="w-full h-12 px-4 rounded-xl bg-slate-950 border border-slate-700 text-center text-2xl font-mono tracking-[0.45em] text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
                         />
-                      </div>
-
-                      <!-- Teclado Numérico Táctil Compacto (apagamento tradicional via teclado ou ⌫) -->
-                      <div class="grid grid-cols-3 gap-2">
-                        ${['1', '2', '3', '4', '5', '6', '7', '8', '9']
-                          .map(
-                            (d) => `<button
-                              type="button"
-                              data-action="lock-keypad-digit"
-                              data-value="${d}"
-                              ${lockStatus.locked ? 'disabled' : ''}
-                              class="h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 disabled:opacity-40 text-base font-mono font-bold text-white transition-all"
-                            >${d}</button>`
-                          )
-                          .join('')}
-                        <button
-                          type="button"
-                          data-action="lock-keypad-digit"
-                          data-value="0"
-                          ${lockStatus.locked ? 'disabled' : ''}
-                          class="col-span-2 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 disabled:opacity-40 text-base font-mono font-bold text-white transition-all"
-                        >0</button>
-                        <button
-                          type="button"
-                          data-action="lock-keypad-backspace"
-                          ${lockStatus.locked ? 'disabled' : ''}
-                          aria-label="Apagar último dígito"
-                          title="Apagar dígito"
-                          class="h-11 rounded-xl bg-slate-950 border border-slate-800 hover:bg-slate-800 disabled:opacity-40 text-sm font-medium text-slate-300"
-                        >⌫</button>
                       </div>
 
                       <button
                         type="submit"
                         ${isSubmitting || lockStatus.locked ? 'disabled' : ''}
-                        class="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                        class="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-950/40"
                       >
                         ${ICONS.unlock}
                         <span>${isSubmitting ? 'A verificar...' : 'Desbloquear Terminal'}</span>

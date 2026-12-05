@@ -44,6 +44,10 @@ import {
   validateCustomerForInvoiceEmission,
 } from '../src/core/customerValidator';
 import {
+  processProductPhotoTo96Px,
+  type ProductPhotoMimeType,
+} from '../src/core/productPhoto';
+import {
   AngolaTaxRegime,
   AppSettings,
   buildInvoiceIssuerSnapshot,
@@ -621,6 +625,17 @@ export class SilaBillingApp {
   private isNewProduct = false;
   private productFormError: string | null = null;
   private productSavedNotice: string | null = null;
+  private productPhotoUrlsCompanyId = '';
+  private productPhotoUrls = new Map<string, string>();
+  private productPhotoLoadedIds = new Set<string>();
+  private productPhotoPendingIds = new Set<string>();
+  private editingProductPhotoDraft: {
+    blob: Blob;
+    mimeType: ProductPhotoMimeType;
+    previewUrl: string;
+  } | null = null;
+  private editingProductPhotoRemoved = false;
+  private editingProductPhotoError: string | null = null;
   private quickStockProductId: string | null = null;
   private quickStockAdjustInput = '';
   private confirmDeleteProductId: string | null = null;
@@ -1537,6 +1552,8 @@ export class SilaBillingApp {
     this.previewDraftTimestampIso = null;
     this.lastAuditHash = '';
     this.editingProduct = null;
+    this.clearProductPhotoRuntimeCache();
+    this.productPhotoUrlsCompanyId = data.activeCompany.id || '';
     this.editingProductCostInput = '';
     this.editingProductMarkupInput = '';
     this.editingProductPriceInput = '';
@@ -4717,6 +4734,175 @@ export class SilaBillingApp {
     }, isError ? 6500 : 4200);
   }
 
+  private clearEditingProductPhotoDraft(): void {
+    if (this.editingProductPhotoDraft?.previewUrl) {
+      try {
+        URL.revokeObjectURL(this.editingProductPhotoDraft.previewUrl);
+      } catch {
+        // Ignore ObjectURL revoke errors
+      }
+    }
+    this.editingProductPhotoDraft = null;
+    this.editingProductPhotoRemoved = false;
+    this.editingProductPhotoError = null;
+  }
+
+  private clearProductPhotoRuntimeCache(): void {
+    for (const url of this.productPhotoUrls.values()) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore ObjectURL revoke errors
+      }
+    }
+    this.productPhotoUrls.clear();
+    this.productPhotoLoadedIds.clear();
+    this.productPhotoPendingIds.clear();
+    this.productPhotoUrlsCompanyId = '';
+    this.clearEditingProductPhotoDraft();
+  }
+
+  private setCachedProductPhotoUrl(productId: string, blob: Blob | null): void {
+    const pid = String(productId || '').trim();
+    if (!pid) return;
+    const prevUrl = this.productPhotoUrls.get(pid);
+    if (prevUrl) {
+      try {
+        URL.revokeObjectURL(prevUrl);
+      } catch {
+        // Ignore ObjectURL revoke errors
+      }
+    }
+    if (
+      blob &&
+      blob.size > 0 &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      try {
+        this.productPhotoUrls.set(pid, URL.createObjectURL(blob));
+      } catch {
+        this.productPhotoUrls.delete(pid);
+      }
+    } else {
+      this.productPhotoUrls.delete(pid);
+    }
+    this.productPhotoLoadedIds.add(pid);
+  }
+
+  private scheduleTouchCatalogPhotoLoad(productIds: string[]): void {
+    if (this.catalogViewMode !== 'touch' || this.isTerminalLocked() || !this.activeCompany.id) {
+      return;
+    }
+    const targetCompanyId = this.activeCompany.id;
+    const hasMissing = productIds.some(
+      (id) =>
+        id &&
+        (this.productPhotoUrlsCompanyId !== targetCompanyId ||
+          (!this.productPhotoLoadedIds.has(id) && !this.productPhotoPendingIds.has(id)))
+    );
+    if (!hasMissing) return;
+    queueMicrotask(() => {
+      if (
+        this.activeCompany.id !== targetCompanyId ||
+        this.catalogViewMode !== 'touch' ||
+        this.isTerminalLocked()
+      ) {
+        return;
+      }
+      void this.ensureProductPhotosLoaded(productIds, targetCompanyId);
+    });
+  }
+
+  private async ensureProductPhotosLoaded(
+    productIds: string[],
+    expectedCompanyId?: string
+  ): Promise<void> {
+    const targetCompanyId = expectedCompanyId || this.activeCompany.id;
+    if (
+      !targetCompanyId ||
+      this.activeCompany.id !== targetCompanyId ||
+      productIds.length === 0
+    ) {
+      return;
+    }
+
+    if (this.productPhotoUrlsCompanyId !== targetCompanyId) {
+      this.clearProductPhotoRuntimeCache();
+      this.productPhotoUrlsCompanyId = targetCompanyId;
+    }
+
+    const uniqueMissing: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of productIds) {
+      const id = String(rawId || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (this.productPhotoLoadedIds.has(id) || this.productPhotoPendingIds.has(id)) continue;
+      uniqueMissing.push(id);
+    }
+    if (uniqueMissing.length === 0) return;
+
+    const visibleBatch = uniqueMissing.slice(0, 24);
+    const remainingBatch = uniqueMissing.slice(24);
+    for (const id of visibleBatch) {
+      this.productPhotoPendingIds.add(id);
+    }
+
+    let foundAny = false;
+    try {
+      const records = await localDb.getProductPhotosForIds(targetCompanyId, visibleBatch);
+      if (this.activeCompany.id !== targetCompanyId) {
+        return;
+      }
+      for (const id of visibleBatch) {
+        const rec = records.get(id);
+        this.setCachedProductPhotoUrl(id, rec?.blob || null);
+        if (rec?.blob) foundAny = true;
+      }
+    } catch {
+      // Fail-safe silencioso: falha em IndexedDB nunca bloqueia o catálogo
+    } finally {
+      if (this.activeCompany.id === targetCompanyId) {
+        for (const id of visibleBatch) {
+          this.productPhotoPendingIds.delete(id);
+        }
+      }
+    }
+
+    if (
+      foundAny &&
+      this.activeCompany.id === targetCompanyId &&
+      !this.isTerminalLocked() &&
+      ((this.catalogViewMode === 'touch' &&
+        (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4')) ||
+        Boolean(this.editingProduct))
+    ) {
+      const activeEl =
+        typeof document !== 'undefined'
+          ? (document.activeElement as HTMLInputElement | HTMLTextAreaElement | null)
+          : null;
+      const activeId = activeEl?.id || '';
+      if (activeEl && activeId) {
+        const selStart =
+          'selectionStart' in activeEl && typeof activeEl.selectionStart === 'number'
+            ? activeEl.selectionStart
+            : null;
+        this.renderPreservingFocus(activeId, selStart);
+      } else {
+        this.render();
+      }
+    }
+
+    if (
+      remainingBatch.length > 0 &&
+      this.activeCompany.id === targetCompanyId &&
+      !this.isTerminalLocked()
+    ) {
+      void this.ensureProductPhotosLoaded(remainingBatch, targetCompanyId);
+    }
+  }
+
   private getPosProductSearchResult(): SmartProductSearchResult {
     const baseProducts = this.products.filter((p) => {
       if (!p.active) return false;
@@ -5478,9 +5664,6 @@ export class SilaBillingApp {
     if (this.isTerminalLocked()) {
       const allowedWhileLocked =
         action === 'select-lock-member' ||
-        action === 'lock-keypad-digit' ||
-        action === 'lock-keypad-clear' ||
-        action === 'lock-keypad-backspace' ||
         action === 'lock-owner-recovery-open' ||
         action === 'lock-owner-recovery-verify-google' ||
         action === 'lock-owner-recovery-cancel' ||
@@ -5516,27 +5699,6 @@ export class SilaBillingApp {
         this.lockOwnerRecoveryStep = 'NONE';
         this.lockOwnerRecoveryVerifiedAtMs = 0;
         this.lockOwnerRecoveryVerifiedCompanyId = null;
-        this.render();
-        break;
-      }
-      case 'lock-keypad-digit': {
-        if (!value || !/^\d$/.test(value)) break;
-        if (this.lockPinInput.length < 6) {
-          this.lockPinInput += value;
-          this.lockErrorMessage = null;
-          this.render();
-        }
-        break;
-      }
-      case 'lock-keypad-clear': {
-        this.lockPinInput = '';
-        this.lockErrorMessage = null;
-        this.render();
-        break;
-      }
-      case 'lock-keypad-backspace': {
-        this.lockPinInput = this.lockPinInput.slice(0, -1);
-        this.lockErrorMessage = null;
         this.render();
         break;
       }
@@ -7416,6 +7578,7 @@ export class SilaBillingApp {
         this.editingProductCostInput = '';
         this.editingProductMarkupInput = '';
         this.editingProductPriceInput = '';
+        this.clearEditingProductPhotoDraft();
         this.editingProductStockInput = '0';
         this.editingProductMinStockInput = '2';
         this.editingProduct = {
@@ -7452,6 +7615,7 @@ export class SilaBillingApp {
           this.productFormError = null;
           this.productSavedNotice = null;
           this.confirmDeleteProductId = null;
+          this.clearEditingProductPhotoDraft();
           this.editingProduct = {
             ...targetProd,
             barcode: targetProd.barcode || '',
@@ -7471,6 +7635,9 @@ export class SilaBillingApp {
           this.editingProductStockInput = String(targetProd.stockQty ?? 0);
           this.editingProductMinStockInput = String(targetProd.minStockQty ?? 0);
           this.render();
+          if (!this.productPhotoLoadedIds.has(targetProd.id)) {
+            void this.ensureProductPhotosLoaded([targetProd.id]);
+          }
           const prodNameInput = document.getElementById('product-form-name-input') as HTMLInputElement | null;
           prodNameInput?.focus();
         }
@@ -7478,12 +7645,20 @@ export class SilaBillingApp {
       }
       case 'cancel-edit-product': {
         this.editingProduct = null;
+        this.clearEditingProductPhotoDraft();
         this.editingProductCostInput = '';
         this.editingProductMarkupInput = '';
         this.editingProductPriceInput = '';
         this.editingProductStockInput = '';
         this.editingProductMinStockInput = '';
         this.productFormError = null;
+        this.render();
+        break;
+      }
+      case 'remove-product-photo': {
+        if (!this.canManageCatalog() || !this.editingProduct) return;
+        this.clearEditingProductPhotoDraft();
+        this.editingProductPhotoRemoved = true;
         this.render();
         break;
       }
@@ -7533,6 +7708,7 @@ export class SilaBillingApp {
               : 'ENTRADA_MERCADORIA';
         const adjustMode: 'DELTA' | 'EXACT' = rawType === 'AJUSTE_EXATO' ? 'EXACT' : 'DELTA';
         this.editingProduct = null;
+        this.clearEditingProductPhotoDraft();
         if (this.productsSubView === 'INVENTORY') {
           this.productsSubView = 'CATALOG';
         }
@@ -7750,6 +7926,8 @@ export class SilaBillingApp {
         const deletedProd = this.products.find((p) => p.id === id);
         try {
           await localDb.deleteProduct(id);
+          this.setCachedProductPhotoUrl(id, null);
+          this.productPhotoLoadedIds.delete(id);
           await this.enqueueSyncMutation('product', id, 'delete', deletedProd?.name || id);
           this.products = this.products.filter((p) => p.id !== id);
           if (this.selectedProductDetailId === id) {
@@ -7757,6 +7935,7 @@ export class SilaBillingApp {
           }
           if (this.editingProduct?.id === id) {
             this.editingProduct = null;
+            this.clearEditingProductPhotoDraft();
             this.editingProductPriceInput = '';
             this.editingProductCostInput = '';
             this.editingProductMarkupInput = '';
@@ -10270,6 +10449,8 @@ export class SilaBillingApp {
       if (rec.createdIds.length > 0) {
         await localDb.deleteProductsBatch(rec.createdIds);
         for (const id of rec.createdIds) {
+          this.setCachedProductPhotoUrl(id, null);
+          this.productPhotoLoadedIds.delete(id);
           await this.enqueueSyncMutation('product', id, 'delete', id);
         }
       }
@@ -10464,6 +10645,53 @@ export class SilaBillingApp {
         } else if (this.showMasterAdminModal) {
           this.showMasterAdminModal = false;
           this.render();
+        }
+        return;
+      }
+
+      if (
+        !this.showPrivacyPolicyModal &&
+        !this.showMasterAdminModal &&
+        !this.isUnlockingTerminal &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const isDesktopFinePointer =
+          typeof window.matchMedia !== 'function' ||
+          window.matchMedia('(pointer: fine)').matches;
+        const pinInput = document.getElementById(
+          'terminal-unlock-pin-input'
+        ) as HTMLInputElement | null;
+        const rawLockedTarget =
+          (e.target as HTMLElement | null) ||
+          (document.activeElement as HTMLElement | null);
+        const lockedTag = rawLockedTarget?.tagName || '';
+        const isEditableLockedTarget =
+          lockedTag === 'INPUT' ||
+          lockedTag === 'TEXTAREA' ||
+          lockedTag === 'SELECT' ||
+          Boolean(rawLockedTarget?.isContentEditable);
+
+        if (isDesktopFinePointer && pinInput && !pinInput.disabled && !isEditableLockedTarget) {
+          if (/^\d$/.test(e.key)) {
+            e.preventDefault();
+            pinInput.focus();
+            if (this.lockPinInput.length < 6) {
+              this.lockPinInput += e.key;
+              pinInput.value = this.lockPinInput;
+            }
+          } else if (e.key === 'Backspace') {
+            e.preventDefault();
+            pinInput.focus();
+            if (this.lockPinInput.length > 0) {
+              this.lockPinInput = this.lockPinInput.slice(0, -1);
+              pinInput.value = this.lockPinInput;
+            }
+          } else if (e.key === 'Enter' && lockedTag !== 'BUTTON' && lockedTag !== 'A') {
+            e.preventDefault();
+            pinInput.form?.requestSubmit();
+          }
         }
       }
       return;
@@ -10707,6 +10935,7 @@ export class SilaBillingApp {
       }
       if (this.editingProduct || this.editingCustomer || this.editingSupplier) {
         this.editingProduct = null;
+        this.clearEditingProductPhotoDraft();
         this.editingCustomer = null;
         this.editingSupplier = null;
         this.render();
@@ -11557,6 +11786,48 @@ export class SilaBillingApp {
           err instanceof Error ? err.message : 'Não foi possível ler o ficheiro de produtos.';
       }
       (el as HTMLInputElement).value = '';
+      this.render();
+      return;
+    }
+
+    if (el.dataset.action === 'select-product-photo') {
+      const file = (el as HTMLInputElement).files?.[0];
+      (el as HTMLInputElement).value = '';
+      if (!file || !this.canManageCatalog() || !this.editingProduct) return;
+      const targetCompanyId = this.activeCompany.id;
+      const targetProductId = this.editingProduct.id;
+      try {
+        const processed = await processProductPhotoTo96Px(file);
+        if (
+          this.activeCompany.id !== targetCompanyId ||
+          !this.editingProduct ||
+          this.editingProduct.id !== targetProductId
+        ) {
+          return;
+        }
+        this.clearEditingProductPhotoDraft();
+        const previewUrl =
+          typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(processed.blob)
+            : '';
+        this.editingProductPhotoDraft = {
+          blob: processed.blob,
+          mimeType: processed.mimeType,
+          previewUrl,
+        };
+        this.editingProductPhotoRemoved = false;
+        this.editingProductPhotoError = null;
+      } catch (err) {
+        if (
+          this.activeCompany.id !== targetCompanyId ||
+          !this.editingProduct ||
+          this.editingProduct.id !== targetProductId
+        ) {
+          return;
+        }
+        this.editingProductPhotoError =
+          err instanceof Error ? err.message : 'Não foi possível preparar a fotografia.';
+      }
       this.render();
       return;
     }
@@ -14450,8 +14721,33 @@ export class SilaBillingApp {
         }
       }
 
+      let photoSaveFailed = false;
+      try {
+        if (this.editingProductPhotoRemoved) {
+          await localDb.deleteProductPhoto(this.activeCompany.id, updated.id);
+          this.setCachedProductPhotoUrl(updated.id, null);
+        } else if (this.editingProductPhotoDraft) {
+          const savedPhotoOk = await localDb.saveProductPhoto(
+            this.activeCompany.id,
+            updated.id,
+            this.editingProductPhotoDraft.blob,
+            this.editingProductPhotoDraft.mimeType
+          );
+          if (savedPhotoOk) {
+            this.setCachedProductPhotoUrl(updated.id, this.editingProductPhotoDraft.blob);
+          } else {
+            photoSaveFailed = true;
+          }
+        }
+      } catch {
+        if (this.editingProductPhotoDraft) {
+          photoSaveFailed = true;
+        }
+      }
+
       this.selectedProductDetailId = updated.id;
       this.editingProduct = null;
+      this.clearEditingProductPhotoDraft();
       this.editingProductCostInput = '';
       this.editingProductMarkupInput = '';
       this.editingProductPriceInput = '';
@@ -14459,7 +14755,9 @@ export class SilaBillingApp {
       this.editingProductMinStockInput = '';
       this.isNewProduct = false;
       this.productFormError = null;
-      this.productSavedNotice = `Artigo "${updated.name}" guardado com sucesso.`;
+      this.productSavedNotice = photoSaveFailed
+        ? 'Artigo guardado, mas não foi possível gravar a fotografia neste dispositivo.'
+        : `Artigo "${updated.name}" guardado com sucesso.`;
       this.render();
 
       setTimeout(() => {
@@ -17322,6 +17620,13 @@ export class SilaBillingApp {
     const visibleProducts = posSearchResult.matches;
     const posSuggestions = posSearchResult.suggestions;
 
+    if (this.catalogViewMode === 'touch') {
+      const prioritizedList = visibleProducts.length > 0 ? visibleProducts : posSuggestions;
+      if (prioritizedList.length > 0) {
+        this.scheduleTouchCatalogPhotoLoad(prioritizedList.map((p) => p.id));
+      }
+    }
+
     const totals = calculateInvoiceTotals(this.cart, this.globalDiscountPct);
     const liveInvoice = this.buildLivePreviewInvoice();
     const cartCount = roundKz(this.cart.reduce((acc, c) => c.qty + acc, 0));
@@ -17708,6 +18013,8 @@ export class SilaBillingApp {
                           action: 'add-suggested-to-cart',
                           isSuspended,
                           isSuggestion: true,
+                          photoUrls:
+                            this.catalogViewMode === 'touch' ? this.productPhotoUrls : undefined,
                         })}
                       </div>`
                     : `<div class="h-44 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-600 text-center px-4">
@@ -17760,6 +18067,8 @@ export class SilaBillingApp {
                       mode: this.catalogViewMode,
                       action: 'add-to-cart',
                       isSuspended,
+                      photoUrls:
+                        this.catalogViewMode === 'touch' ? this.productPhotoUrls : undefined,
                     })
               }
             </div>
@@ -21103,6 +21412,55 @@ export class SilaBillingApp {
                       : ''
                   }
                 </div>
+
+                ${(() => {
+                  const editorPhotoUrl = !this.editingProductPhotoRemoved
+                    ? this.editingProductPhotoDraft?.previewUrl ||
+                      this.productPhotoUrls.get(this.editingProduct!.id) ||
+                      ''
+                    : '';
+                  return `
+                    <div class="flex flex-wrap items-center gap-2.5">
+                      ${
+                        editorPhotoUrl
+                          ? `<img
+                              src="${escapeHtml(editorPhotoUrl)}"
+                              width="40"
+                              height="40"
+                              alt=""
+                              class="w-10 h-10 rounded-md object-cover border border-slate-200 bg-white shrink-0"
+                            />`
+                          : ''
+                      }
+                      <label class="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer whitespace-nowrap">
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          data-action="select-product-photo"
+                          class="sr-only"
+                        />
+                        <span>${editorPhotoUrl ? 'Alterar foto' : 'Foto (Touch)'}</span>
+                      </label>
+                      ${
+                        editorPhotoUrl
+                          ? `<button
+                              type="button"
+                              data-action="remove-product-photo"
+                              class="h-8 px-2 rounded-md border border-slate-200 bg-white hover:bg-red-50 text-[11px] font-medium text-red-700 whitespace-nowrap"
+                            >Remover</button>`
+                          : ''
+                      }
+                      <span class="text-[11px] text-slate-500">Guardada apenas neste dispositivo</span>
+                      ${
+                        this.editingProductPhotoError
+                          ? `<span class="text-[11px] text-red-600 font-medium">${escapeHtml(
+                              this.editingProductPhotoError
+                            )}</span>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                })()}
               </div>
             </form>
           `

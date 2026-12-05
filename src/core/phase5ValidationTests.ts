@@ -83,7 +83,26 @@ import {
   reconcileConcurrentStock,
   withTerminalExecutionLock,
 } from './syncIntegrity.ts';
-import { normalizeCompanyMasterProfile, registerNewCompanyLocal } from '../services/localStore.ts';
+import {
+  localDb,
+  normalizeCompanyMasterProfile,
+  registerNewCompanyLocal,
+} from '../services/localStore.ts';
+import {
+  buildProductPhotoKey,
+  computeCenterSquareCrop,
+  extractImageHeaderDimensions,
+  inspectAndValidateImageHeader,
+  processProductPhotoTo96Px,
+  PRODUCT_PHOTO_HEADER_READ_BYTES,
+  PRODUCT_PHOTO_MAX_INPUT_BYTES,
+  PRODUCT_PHOTO_MAX_PIXELS,
+  PRODUCT_PHOTO_MAX_SIDE_PX,
+  PRODUCT_PHOTO_TARGET_SIZE,
+  UNSUPPORTED_OR_CORRUPT_IMAGE_ERROR,
+  validateImageDimensions,
+  validateProductPhotoFile,
+} from './productPhoto.ts';
 import {
   generateNextCustomerInternalCode,
   validateAndBuildCustomer,
@@ -104,6 +123,11 @@ import {
   renderNewCompanyModal,
   renderTenantOnboardingView,
 } from '../../frontend/ui/multicompanyModals.ts';
+import {
+  hashMemberPin,
+  validatePinFormat,
+  verifyMemberPinHash,
+} from './rbac.ts';
 import { renderTerminalLockScreen } from '../../frontend/ui/rbacViews.ts';
 import {
   buildContextualHelpSpeechScript,
@@ -2062,7 +2086,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     );
   });
 
-  await test('5.12 Ecrã de Bloqueio Minimalista: selector único de operador, zero jornais/Limpar e Privacidade reservada ao cadastro inicial', () => {
+  await test('5.12 Ecrã de Bloqueio Minimalista (Opção A): fluxo nativo de 3 passos sem teclado virtual e validação real PBKDF2', async () => {
     const compRecord = {
       id: 'comp_jaimona',
       normalizedNif: '5003069940',
@@ -2138,19 +2162,39 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       'Limpar',
       'Política de Privacidade',
       'open-privacy-policy',
+      'lock-keypad-digit',
+      'lock-keypad-clear',
+      'lock-keypad-backspace',
+      'autofocus',
     ]) {
       assert(
         !lockHtml.includes(forbidden),
-        `Ecrã de bloqueio não deve conter texto ou controlo eliminado: '${forbidden}'`
+        `Ecrã de bloqueio não deve conter controlo eliminado ou autofocus: '${forbidden}'`
       );
     }
     assert(
       lockHtml.includes('id="lock-screen-member-select"') &&
         lockHtml.includes('Introduza o seu PIN (4 a 6 dígitos)') &&
         lockHtml.includes('id="terminal-unlock-pin-input"') &&
-        lockHtml.includes('data-action="lock-keypad-backspace"') &&
-        lockHtml.includes('Desbloquear Terminal'),
-      'Ecrã de bloqueio deve conter selector único de operador, campo PIN, apagamento tradicional e botão de desbloqueio'
+        lockHtml.includes('inputmode="numeric"') &&
+        lockHtml.includes('type="password"') &&
+        lockHtml.includes('Desbloquear Terminal') &&
+        lockHtml.includes('data-action="lock-owner-recovery-open"') &&
+        lockHtml.includes('data-action="signin-google"'),
+      'Ecrã de bloqueio deve manter fluxo nativo de 3 passos, campo numérico único, recuperação do proprietário e entrada Google'
+    );
+
+    // Validação real do formato e verificação PBKDF2 do PIN único (sem fugas de credenciais)
+    assert(
+      !validatePinFormat('').valid && !validatePinFormat('12').valid && validatePinFormat('2589').valid,
+      'Validação de formato de PIN deve rejeitar vazio/curto e aceitar 4 a 6 dígitos'
+    );
+    const storedHash = await hashMemberPin('2589');
+    assert(
+      (await verifyMemberPinHash('2589', storedHash)) === true &&
+        (await verifyMemberPinHash('9999', storedHash)) === false &&
+        (await verifyMemberPinHash('', storedHash)) === false,
+      'Verificação PBKDF2-SHA256 deve aceitar apenas o PIN correcto e rejeitar PIN vazio/incorreto'
     );
 
     const regModalHtml = renderNewCompanyModal({
@@ -5145,6 +5189,799 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         newModalHtml.includes('name="municipality"') &&
         !newModalHtml.includes('value="Luanda - Angola"'),
       'Modal de criação de empresa deve usar Província e Município explícitos sem pré-fixar Luanda - Angola'
+    );
+  });
+
+  await test('5.26 Fotografias Locais de Artigo (Local-Only & Zero-Bloat): validação 96px, migração IDB, ciclo de vida, troca de empresa, sync Cloud, falha IDB e Touch-Only', async () => {
+    // 1. Validação estrita de entrada, recorte quadrado centrado e chave multiempresa
+    assert(PRODUCT_PHOTO_TARGET_SIZE === 96, 'Alvo de redimensionamento deve ser 96×96 px');
+    assert(!validateProductPhotoFile(null).valid, 'Ficheiro nulo deve ser rejeitado');
+    assert(!validateProductPhotoFile({ type: 'image/jpeg', size: 0 }).valid, 'Ficheiro vazio deve ser rejeitado');
+    assert(
+      !validateProductPhotoFile({
+        type: 'image/jpeg',
+        size: PRODUCT_PHOTO_MAX_INPUT_BYTES + 1,
+      }).valid,
+      'Ficheiro acima de 10 MB deve ser rejeitado antes de abrir <canvas>'
+    );
+    assert(
+      !validateProductPhotoFile({ type: 'image/svg+xml', size: 1024 }).valid,
+      'SVG deve ser rejeitado por segurança'
+    );
+    assert(
+      !validateProductPhotoFile({ type: 'application/pdf', size: 1024 }).valid,
+      'MIME não-imagem deve ser rejeitado'
+    );
+    assert(
+      validateProductPhotoFile({ type: 'image/webp', size: 2048 }).valid &&
+        validateProductPhotoFile({ type: '', size: 2048, name: 'artigo.jpg' }).valid,
+      'WebP e JPEG com fallback de extensão móvel devem ser aceites'
+    );
+
+    const cropWide = computeCenterSquareCrop(1200, 800);
+    assert(
+      cropWide.sx === 200 && cropWide.sy === 0 && cropWide.sw === 800 && cropWide.sh === 800,
+      'Recorte centrado horizontal deve produzir quadrado 800×800 centrado'
+    );
+    const cropTall = computeCenterSquareCrop(600, 1000);
+    assert(
+      cropTall.sx === 0 && cropTall.sy === 200 && cropTall.sw === 600 && cropTall.sh === 600,
+      'Recorte centrado vertical deve produzir quadrado 600×600 centrado'
+    );
+    assert(
+      buildProductPhotoKey('comp_A', 'prod_1') !== buildProductPhotoKey('comp_B', 'prod_1'),
+      'Chave de foto deve isolar empresas diferentes mesmo com productId idêntico'
+    );
+
+    // 2. UI Touch-Only: exibe <img> 44×44 apenas no Modo Touch e apenas nos artigos com foto; Modo Lista permanece intacto
+    const touchProd1: Product = {
+      id: 'prod_photo_1',
+      companyId: 'comp_A',
+      code: 'CAF01',
+      name: 'Café Expresso',
+      category: 'Cafetaria',
+      unit: 'un',
+      price: 800,
+      ivaRate: 14,
+      exemptionReason: '',
+      active: true,
+      createdAtIso: '2026-06-01T09:00:00.000Z',
+      updatedAtIso: '2026-06-01T09:00:00.000Z',
+    };
+    const touchProd2: Product = {
+      ...touchProd1,
+      id: 'prod_photo_2',
+      code: 'AGU01',
+      name: 'Água Mineral 500ml',
+      category: 'Bebidas',
+      price: 350,
+    };
+    const photoMap = new Map<string, string>([['prod_photo_1', 'blob:http://localhost/cafe-96']]);
+
+    const touchHtml = renderCatalogProductCollection({
+      products: [touchProd1, touchProd2],
+      cart: [],
+      mode: 'touch',
+      action: 'add-to-cart',
+      isSuspended: false,
+      photoUrls: photoMap,
+    });
+    const touchImgMatches = touchHtml.match(/<img\b/g) || [];
+    assert(
+      touchImgMatches.length === 1 &&
+        touchHtml.includes('blob:http://localhost/cafe-96') &&
+        touchHtml.includes('width="44"') &&
+        touchHtml.includes('height="44"') &&
+        touchHtml.includes('loading="lazy"'),
+      'Modo Touch deve renderizar miniatura 44×44 lazy apenas no artigo com fotografia e sem placeholders vazios'
+    );
+
+    const listWithPhotoMapHtml = renderCatalogProductCollection({
+      products: [touchProd1, touchProd2],
+      cart: [],
+      mode: 'list',
+      action: 'add-to-cart',
+      isSuspended: false,
+      photoUrls: photoMap,
+    });
+    assert(
+      !listWithPhotoMapHtml.includes('<img'),
+      'Modo Lista nunca deve renderizar fotografias mesmo quando exista mapa em memória'
+    );
+
+    // 3. Simulação realista de IndexedDB: migração automática, ciclo de vida, troca de empresa, sync Cloud e falha IDB
+    const origIndexedDb = (globalThis as Record<string, unknown>).indexedDB;
+    const origIdbKeyRange = (globalThis as Record<string, unknown>).IDBKeyRange;
+
+    type StoreDef = {
+      keyPath: string;
+      rows: Map<string, Record<string, unknown>>;
+      indexes: Map<string, { keyPath: string; unique: boolean }>;
+    };
+
+    const createDomList = (names: () => string[]) => ({
+      contains: (n: string) => names().includes(n),
+      get length() {
+        return names().length;
+      },
+      item: (i: number) => names()[i] ?? null,
+    });
+
+    const createInMemoryDbEngine = (initialStores: string[], initialVersion = 1) => {
+      let version = initialVersion;
+      const stores = new Map<string, StoreDef>();
+      for (const s of initialStores) {
+        stores.set(s, {
+          keyPath: s === 'meta' ? 'key' : 'id',
+          rows: new Map(),
+          indexes: new Map(
+            s === 'meta' ? [] : [['by_company', { keyPath: 'companyId', unique: false }]]
+          ),
+        });
+      }
+      let currentDbInstance: Record<string, unknown> | null = null;
+      let throwOnReadWriteError: Error | null = null;
+
+      const makeReq = <T>() => {
+        const req: Record<string, unknown> = {
+          result: undefined as unknown as T,
+          error: null as unknown,
+          onsuccess: null as ((ev?: unknown) => void) | null,
+          onerror: null as ((ev?: unknown) => void) | null,
+          onupgradeneeded: null as ((ev?: unknown) => void) | null,
+          onblocked: null as ((ev?: unknown) => void) | null,
+          transaction: null as unknown,
+        };
+        return req;
+      };
+
+      const wrapTx = (mode: 'readonly' | 'readwrite') => {
+        const tx: Record<string, unknown> = {
+          oncomplete: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          onabort: null as (() => void) | null,
+          objectStore: (storeName: string) => {
+            const def = stores.get(storeName);
+            if (!def) throw new Error(`Store inexistente: ${storeName}`);
+            return {
+              indexNames: createDomList(() => Array.from(def.indexes.keys())),
+              createIndex: (name: string, keyPath: string, opts?: { unique?: boolean }) => {
+                def.indexes.set(name, { keyPath, unique: Boolean(opts?.unique) });
+              },
+              get: (key: string) => {
+                const r = makeReq<unknown>();
+                queueMicrotask(() => {
+                  if (throwOnReadWriteError) {
+                    r.error = throwOnReadWriteError;
+                    (r.onerror as (() => void) | null)?.();
+                    return;
+                  }
+                  r.result = def.rows.get(String(key));
+                  (r.onsuccess as (() => void) | null)?.();
+                });
+                return r;
+              },
+              getAll: (query?: { value?: string }) => {
+                const r = makeReq<unknown[]>();
+                queueMicrotask(() => {
+                  const all = Array.from(def.rows.values());
+                  r.result = query?.value !== undefined
+                    ? all.filter((row) => String(row[def.keyPath]) === String(query.value))
+                    : all;
+                  (r.onsuccess as (() => void) | null)?.();
+                });
+                return r;
+              },
+              put: (val: Record<string, unknown>) => {
+                if (mode === 'readonly') throw new Error('ReadOnly');
+                if (throwOnReadWriteError) throw throwOnReadWriteError;
+                const pk = String(val[def.keyPath]);
+                def.rows.set(pk, val);
+                const r = makeReq<string>();
+                queueMicrotask(() => {
+                  r.result = pk;
+                  (r.onsuccess as (() => void) | null)?.();
+                });
+                return r;
+              },
+              delete: (key: string) => {
+                if (mode === 'readonly') throw new Error('ReadOnly');
+                if (throwOnReadWriteError) throw throwOnReadWriteError;
+                def.rows.delete(String(key));
+                const r = makeReq<undefined>();
+                queueMicrotask(() => {
+                  (r.onsuccess as (() => void) | null)?.();
+                });
+                return r;
+              },
+              index: (idxName: string) => {
+                const idx = def.indexes.get(idxName);
+                if (!idx) throw new Error(`Index inexistente: ${idxName}`);
+                return {
+                  getAll: (query?: { value?: string }) => {
+                    const r = makeReq<unknown[]>();
+                    queueMicrotask(() => {
+                      const all = Array.from(def.rows.values());
+                      r.result = query?.value !== undefined
+                        ? all.filter((row) => String(row[idx.keyPath]) === String(query.value))
+                        : all;
+                      (r.onsuccess as (() => void) | null)?.();
+                    });
+                    return r;
+                  },
+                  getAllKeys: (query?: { value?: string }) => {
+                    const r = makeReq<string[]>();
+                    queueMicrotask(() => {
+                      const matched: string[] = [];
+                      for (const [pk, row] of def.rows.entries()) {
+                        if (query?.value === undefined || String(row[idx.keyPath]) === String(query.value)) {
+                          matched.push(pk);
+                        }
+                      }
+                      r.result = matched;
+                      (r.onsuccess as (() => void) | null)?.();
+                    });
+                    return r;
+                  },
+                };
+              },
+            };
+          },
+        };
+        queueMicrotask(() => {
+          if (throwOnReadWriteError) {
+            (tx.onerror as (() => void) | null)?.();
+          } else {
+            (tx.oncomplete as (() => void) | null)?.();
+          }
+        });
+        return tx;
+      };
+
+      const makeDbInstance = () => {
+        const dbObj: Record<string, unknown> = {
+          get version() {
+            return version;
+          },
+          objectStoreNames: createDomList(() => Array.from(stores.keys())),
+          onversionchange: null as (() => void) | null,
+          onclose: null as (() => void) | null,
+          close: () => {
+            (dbObj.onclose as (() => void) | null)?.();
+          },
+          createObjectStore: (name: string, opts: { keyPath: string }) => {
+            const def: StoreDef = {
+              keyPath: opts.keyPath,
+              rows: new Map(),
+              indexes: new Map(),
+            };
+            stores.set(name, def);
+            return {
+              indexNames: createDomList(() => Array.from(def.indexes.keys())),
+              createIndex: (idxName: string, keyPath: string, idxOpts?: { unique?: boolean }) => {
+                def.indexes.set(idxName, { keyPath, unique: Boolean(idxOpts?.unique) });
+              },
+            };
+          },
+          transaction: (_names: string | string[], mode: 'readonly' | 'readwrite' = 'readonly') =>
+            wrapTx(mode),
+        };
+        currentDbInstance = dbObj;
+        return dbObj;
+      };
+
+      const factory = {
+        open: (_name: string, requestedVersion?: number) => {
+          const req = makeReq<Record<string, unknown>>();
+          queueMicrotask(() => {
+            const dbObj = makeDbInstance();
+            req.result = dbObj;
+            if (typeof requestedVersion === 'number' && requestedVersion > version) {
+              version = requestedVersion;
+              req.transaction = wrapTx('readwrite');
+              (req.onupgradeneeded as (() => void) | null)?.();
+            }
+            (req.onsuccess as (() => void) | null)?.();
+          });
+          return req;
+        },
+      };
+
+      return {
+        factory,
+        stores,
+        getVersion: () => version,
+        closeActive: () => (currentDbInstance?.close as (() => void) | undefined)?.(),
+        setWriteError: (err: Error | null) => {
+          throwOnReadWriteError = err;
+        },
+      };
+    };
+
+    try {
+      (globalThis as Record<string, unknown>).IDBKeyRange = {
+        only: (v: unknown) => ({ value: v }),
+      };
+
+      // Base pré-existente (v1) sem `product_photos` para validar auto-upgrade seguro
+      const legacyStoreNames = [
+        'meta',
+        'settings',
+        'products',
+        'customers',
+        'invoices',
+        'drafts',
+        'companies',
+        'company_members',
+        'company_roles',
+        'security_audit_logs',
+        'sync_queue',
+        'cash_sessions',
+        'cash_movements',
+        'stock_movements',
+        'suppliers',
+        'purchases',
+      ];
+      const engine = createInMemoryDbEngine(legacyStoreNames, 1);
+      // Registo pré-existente em `products` deve sobreviver intacto à migração
+      engine.stores.get('products')!.rows.set('prod_existing', {
+        id: 'prod_existing',
+        companyId: 'comp_A',
+        code: 'EX01',
+        name: 'Produto Pré-Migração',
+        category: 'Geral',
+        unit: 'un',
+        price: 1500,
+        ivaRate: 14,
+        exemptionReason: '',
+        active: true,
+        createdAtIso: '2026-06-01T09:00:00.000Z',
+        updatedAtIso: '2026-06-01T09:00:00.000Z',
+      });
+
+      (globalThis as Record<string, unknown>).indexedDB = engine.factory;
+
+      const blobA1 = new Blob(['webp-a1'], { type: 'image/webp' });
+      const blobA2 = new Blob(['jpeg-a2'], { type: 'image/jpeg' });
+      const blobB1 = new Blob(['webp-b1'], { type: 'image/webp' });
+
+      // (a) Upgrade automático para v2 criando `product_photos` com índices by_company/by_product e preservando `products`
+      const savedA1 = await localDb.saveProductPhoto('comp_A', 'prod_existing', blobA1, 'image/webp');
+      assert(
+        savedA1 &&
+          engine.getVersion() === 2 &&
+          engine.stores.has('product_photos') &&
+          engine.stores.get('product_photos')!.indexes.has('by_company') &&
+          engine.stores.get('product_photos')!.indexes.has('by_product') &&
+          engine.stores.get('products')!.rows.has('prod_existing'),
+        'Migração IndexedDB deve criar product_photos na versão seguinte sem perder dados existentes'
+      );
+
+      // (b) Ciclo de vida: leitura individual, atualização, leitura em lote e remoção individual
+      const readA1 = await localDb.getProductPhoto('comp_A', 'prod_existing');
+      assert(
+        readA1 !== null && readA1.mimeType === 'image/webp' && (await readA1.blob.text()) === 'webp-a1',
+        'Leitura individual deve devolver o blob guardado na empresa correcta'
+      );
+      await localDb.saveProductPhoto('comp_A', 'prod_existing', blobA2, 'image/jpeg');
+      const batchA = await localDb.getProductPhotosForIds('comp_A', ['prod_existing', 'prod_missing']);
+      assert(
+        batchA.size === 1 &&
+          batchA.get('prod_existing')?.mimeType === 'image/jpeg' &&
+          (await batchA.get('prod_existing')!.blob.text()) === 'jpeg-a2',
+        'Atualização de foto deve substituir blob anterior e batch deve ignorar ausentes'
+      );
+
+      // (c) Não-interferência com modelo Product / Sync Cloud: actualizar preço/stock via saveProduct mantém fingerprint fiscal e preserva foto local
+      const productBefore = engine.stores.get('products')!.rows.get('prod_existing') as unknown as Product;
+      const fp1 = computeProductFingerprint(productBefore);
+      const syncedCloudUpdate: Product = {
+        ...productBefore,
+        price: 1850,
+        stockQty: 42,
+        syncState: 'synced',
+        synced: true,
+      };
+      await localDb.saveProduct(syncedCloudUpdate, 'comp_A');
+      const productAfter = engine.stores.get('products')!.rows.get('prod_existing') as unknown as Product;
+      const fp2 = computeProductFingerprint(productAfter);
+      const photoAfterCloudSync = await localDb.getProductPhoto('comp_A', 'prod_existing');
+      assert(
+        fp1 !== fp2 &&
+          !('photo' in productAfter) &&
+          !('photoUrl' in productAfter) &&
+          photoAfterCloudSync !== null &&
+          (await photoAfterCloudSync.blob.text()) === 'jpeg-a2',
+        'Sync Cloud de artigo deve manter modelo Product limpo e preservar a foto local intacta'
+      );
+
+      // (d) Troca e isolamento entre empresas + eliminação em cascata (produto único, lote e empresa)
+      await localDb.saveProductPhoto('comp_B', 'prod_existing', blobB1, 'image/webp');
+      await localDb.saveProductPhoto('comp_A', 'prod_batch_1', blobA1, 'image/webp');
+      await localDb.saveProductPhoto('comp_A', 'prod_batch_2', blobA1, 'image/webp');
+
+      const readB1 = await localDb.getProductPhoto('comp_B', 'prod_existing');
+      assert(
+        readB1 !== null && (await readB1.blob.text()) === 'webp-b1',
+        'Empresa B deve manter a sua própria fotografia isolada da Empresa A'
+      );
+
+      await localDb.deleteProduct('prod_batch_1');
+      assert(
+        (await localDb.getProductPhoto('comp_A', 'prod_batch_1')) === null,
+        'Eliminar artigo deve limpar a respetiva fotografia local em cascata'
+      );
+
+      await localDb.deleteProductsBatch(['prod_batch_2']);
+      assert(
+        (await localDb.getProductPhoto('comp_A', 'prod_batch_2')) === null,
+        'Eliminar lote de artigos deve limpar fotografias em cascata'
+      );
+
+      await localDb.deleteCompanyRollback('comp_A');
+      assert(
+        (await localDb.getProductPhoto('comp_A', 'prod_existing')) === null &&
+          (await localDb.getProductPhoto('comp_B', 'prod_existing')) !== null,
+        'Rollback/remoção da Empresa A deve apagar fotos da Empresa A sem afetar Empresa B'
+      );
+
+      // Nenhum blob gravado em `meta` fallback
+      assert(
+        !engine.stores.get('meta')!.rows.has('__fallback_store_product_photos'),
+        'Store meta nunca pode receber blobs binários de product_photos'
+      );
+
+      // (e) Falha simulada de IndexedDB (QuotaExceededError / open bloqueado) nunca lança nem bloqueia operação
+      engine.setWriteError(new DOMException('QuotaExceededError', 'QuotaExceededError'));
+      const failWrite = await localDb.saveProductPhoto('comp_B', 'prod_fail', blobB1, 'image/webp');
+      const failBatch = await localDb.getProductPhotosForIds('comp_B', ['prod_existing']);
+      const failRead = await localDb.getProductPhoto('comp_B', 'prod_existing');
+      const failDel = await localDb.deleteProductPhoto('comp_B', 'prod_existing');
+      assert(
+        failWrite === false &&
+          failBatch instanceof Map &&
+          failBatch.size === 0 &&
+          failRead === null &&
+          failDel === false,
+        'Falhas de escrita/leitura em IndexedDB devem degradar silenciosamente sem lançar exceções'
+      );
+
+      // Simula falha total de abertura do IndexedDB
+      engine.closeActive();
+      (globalThis as Record<string, unknown>).indexedDB = {
+        open: () => {
+          const req: Record<string, unknown> = {
+            error: new Error('IndexedDB blocked'),
+            onsuccess: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+          };
+          queueMicrotask(() => {
+            (req.onerror as (() => void) | null)?.();
+          });
+          return req;
+        },
+      };
+      const blockedWrite = await localDb.saveProductPhoto('comp_B', 'prod_blocked', blobB1, 'image/webp');
+      const blockedRead = await localDb.getProductPhoto('comp_B', 'prod_blocked');
+      const blockedBatch = await localDb.getProductPhotosForIds('comp_B', ['prod_blocked']);
+      await localDb.deleteCompanyProductPhotos('comp_B');
+      assert(
+        blockedWrite === false && blockedRead === null && blockedBatch.size === 0,
+        'Bloqueio total de abertura do IndexedDB deve retornar defaults seguros sem quebrar o runtime'
+      );
+    } finally {
+      if (origIndexedDb === undefined) {
+        delete (globalThis as Record<string, unknown>).indexedDB;
+      } else {
+        (globalThis as Record<string, unknown>).indexedDB = origIndexedDb;
+      }
+      if (origIdbKeyRange === undefined) {
+        delete (globalThis as Record<string, unknown>).IDBKeyRange;
+      } else {
+        (globalThis as Record<string, unknown>).IDBKeyRange = origIdbKeyRange;
+      }
+    }
+  });
+
+  await test('5.27 Endurecimento de Fotos Locais: cabeçalhos PNG/JPEG/WebP (VP8/VP8L/VP8X), limites 6000px/25MP, falha decode, Escape/ObjectURL, falha gravação e troca rápida', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    assert(PRODUCT_PHOTO_HEADER_READ_BYTES === 65536, 'Leitura de cabeçalho deve limitar-se aos primeiros 64 KB');
+    assert(PRODUCT_PHOTO_MAX_SIDE_PX === 6000, 'Limite por lado deve ser 6.000 px');
+    assert(PRODUCT_PHOTO_MAX_PIXELS === 25_000_000, 'Limite de área deve ser 25 MP');
+
+    // 1. Restrição estrita a JPEG, PNG e WebP (rejeita HEIC, GIF, AVIF, BMP, SVG)
+    for (const rejectedMeta of [
+      { type: 'image/heic', size: 4096, name: 'foto.heic' },
+      { type: 'image/heif', size: 4096, name: 'foto.heif' },
+      { type: 'image/gif', size: 4096, name: 'anim.gif' },
+      { type: 'image/avif', size: 4096, name: 'foto.avif' },
+      { type: 'image/bmp', size: 4096, name: 'foto.bmp' },
+      { type: 'image/svg+xml', size: 4096, name: 'icon.svg' },
+      { type: '', size: 4096, name: 'foto.heic' },
+    ]) {
+      assert(
+        !validateProductPhotoFile(rejectedMeta).valid,
+        `Formato ${rejectedMeta.type || rejectedMeta.name} deve ser estritamente rejeitado`
+      );
+    }
+    for (const acceptedMeta of [
+      { type: 'image/jpeg', size: 2048 },
+      { type: 'image/png', size: 2048 },
+      { type: 'image/webp', size: 2048 },
+      { type: '', size: 2048, name: 'foto.webp' },
+      { type: '', size: 2048, name: 'foto.PNG' },
+    ]) {
+      assert(
+        validateProductPhotoFile(acceptedMeta).valid,
+        `Formato ${acceptedMeta.type || acceptedMeta.name} deve ser aceite`
+      );
+    }
+
+    // Builders binários de cabeçalhos reais PNG, JPEG, WebP (VP8, VP8L, VP8X)
+    const makePng = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+      const b = new Uint8Array(32);
+      b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      b[11] = 13; // IHDR len
+      b.set([0x49, 0x48, 0x44, 0x52], 12); // "IHDR"
+      b[16] = (w >>> 24) & 0xff;
+      b[17] = (w >>> 16) & 0xff;
+      b[18] = (w >>> 8) & 0xff;
+      b[19] = w & 0xff;
+      b[20] = (h >>> 24) & 0xff;
+      b[21] = (h >>> 16) & 0xff;
+      b[22] = (h >>> 8) & 0xff;
+      b[23] = h & 0xff;
+      return b;
+    };
+
+    const makeJpeg = (w: number, h: number, sofMarker = 0xc0): Uint8Array<ArrayBuffer> => {
+      // SOI + APP0 (length 16) + SOFn (length 11)
+      const b = new Uint8Array(34);
+      b[0] = 0xff;
+      b[1] = 0xd8; // SOI
+      b[2] = 0xff;
+      b[3] = 0xe0; // APP0
+      b[4] = 0x00;
+      b[5] = 0x10; // len 16 -> próximo marcador em 4 + 16 = 20
+      b[20] = 0xff;
+      b[21] = sofMarker;
+      b[22] = 0x00;
+      b[23] = 0x0b; // len 11
+      b[24] = 0x08; // precision
+      b[25] = (h >>> 8) & 0xff;
+      b[26] = h & 0xff;
+      b[27] = (w >>> 8) & 0xff;
+      b[28] = w & 0xff;
+      return b;
+    };
+
+    const makeWebpVp8 = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+      const b = new Uint8Array(32);
+      b.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+      b.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+      b.set([0x56, 0x50, 0x38, 0x20], 12); // "VP8 "
+      b[20] = 0x10; // keyframe (bit 0 = 0)
+      b[23] = 0x9d;
+      b[24] = 0x01;
+      b[25] = 0x2a;
+      b[26] = w & 0xff;
+      b[27] = (w >>> 8) & 0x3f;
+      b[28] = h & 0xff;
+      b[29] = (h >>> 8) & 0x3f;
+      return b;
+    };
+
+    const makeWebpVp8l = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+      const b = new Uint8Array(28);
+      b.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+      b.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+      b.set([0x56, 0x50, 0x38, 0x4c], 12); // "VP8L"
+      b[20] = 0x2f; // VP8L signature byte
+      const bits = (((h - 1) & 0x3fff) << 14) | ((w - 1) & 0x3fff);
+      b[21] = bits & 0xff;
+      b[22] = (bits >>> 8) & 0xff;
+      b[23] = (bits >>> 16) & 0xff;
+      b[24] = (bits >>> 24) & 0xff;
+      return b;
+    };
+
+    const makeWebpVp8x = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+      const b = new Uint8Array(32);
+      b.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+      b.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+      b.set([0x56, 0x50, 0x38, 0x58], 12); // "VP8X"
+      const wm1 = w - 1;
+      const hm1 = h - 1;
+      b[24] = wm1 & 0xff;
+      b[25] = (wm1 >>> 8) & 0xff;
+      b[26] = (wm1 >>> 16) & 0xff;
+      b[27] = hm1 & 0xff;
+      b[28] = (hm1 >>> 8) & 0xff;
+      b[29] = (hm1 >>> 16) & 0xff;
+      return b;
+    };
+
+    // 2. Cabeçalhos válidos PNG, JPEG (SOF0/SOF2) e WebP (VP8, VP8L, VP8X)
+    const pngHdr = extractImageHeaderDimensions(makePng(1024, 768));
+    assert(pngHdr?.format === 'png' && pngHdr.width === 1024 && pngHdr.height === 768, 'PNG IHDR válido deve extrair dimensões exactas');
+
+    const jpgSof0 = extractImageHeaderDimensions(makeJpeg(1600, 1200, 0xc0));
+    const jpgSof2 = extractImageHeaderDimensions(makeJpeg(1200, 900, 0xc2));
+    assert(
+      jpgSof0?.format === 'jpeg' &&
+        jpgSof0.width === 1600 &&
+        jpgSof0.height === 1200 &&
+        jpgSof2?.format === 'jpeg' &&
+        jpgSof2.width === 1200 &&
+        jpgSof2.height === 900,
+      'JPEG SOF0 e SOF2 válidos devem extrair dimensões exactas'
+    );
+
+    const vp8Hdr = extractImageHeaderDimensions(makeWebpVp8(800, 600));
+    const vp8lHdr = extractImageHeaderDimensions(makeWebpVp8l(1280, 720));
+    const vp8xHdr = extractImageHeaderDimensions(makeWebpVp8x(1920, 1080));
+    assert(
+      vp8Hdr?.format === 'webp' &&
+        vp8Hdr.width === 800 &&
+        vp8Hdr.height === 600 &&
+        vp8lHdr?.format === 'webp' &&
+        vp8lHdr.width === 1280 &&
+        vp8lHdr.height === 720 &&
+        vp8xHdr?.format === 'webp' &&
+        vp8xHdr.width === 1920 &&
+        vp8xHdr.height === 1080,
+      'WebP VP8, VP8L e VP8X válidos devem extrair dimensões exactas'
+    );
+
+    // 3. Rejeição de > 25 MP, lado > 6.000 px, dimensões zero e cabeçalhos malformados/truncados
+    assert(validateImageDimensions(5000, 5000).valid, 'Limite exacto de 25 MP (5000×5000) deve ser aceite');
+    assert(!validateImageDimensions(5500, 5500).valid, 'Área > 25 MP (5500×5500) deve ser rejeitada');
+    assert(!validateImageDimensions(6001, 100).valid, 'Largura > 6000 px deve ser rejeitada');
+    assert(!validateImageDimensions(100, 6001).valid, 'Altura > 6000 px deve ser rejeitada');
+    assert(!validateImageDimensions(0, 100).valid && !validateImageDimensions(100, 0).valid, 'Dimensões <= 0 devem ser rejeitadas');
+
+    const bigPngBytes = new Uint8Array(70 * 1024);
+    bigPngBytes.set(makePng(6001, 100), 0);
+    let oversizedErr = '';
+    try {
+      await inspectAndValidateImageHeader(new Blob([bigPngBytes], { type: 'image/png' }));
+    } catch (err) {
+      oversizedErr = err instanceof Error ? err.message : '';
+    }
+    assert(oversizedErr.includes('6000 px'), 'PNG > 6000 px deve ser rejeitado nos primeiros 64 KB');
+
+    let over25MpErr = '';
+    try {
+      await inspectAndValidateImageHeader(new Blob([makeWebpVp8x(5500, 5500)], { type: 'image/webp' }));
+    } catch (err) {
+      over25MpErr = err instanceof Error ? err.message : '';
+    }
+    assert(over25MpErr.includes('25 MP'), 'WebP VP8X > 25 MP deve ser rejeitado antes de decodificar');
+
+    for (const malformedBytes of [
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47]), // PNG truncado
+      makePng(0, 100), // PNG largura 0
+      makeJpeg(100, 0), // JPEG altura 0
+      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), // JPEG sem SOF
+      new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]), // VP8 truncado
+      new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c]), // lixo binário
+    ]) {
+      let rejectedMalformed = false;
+      try {
+        await inspectAndValidateImageHeader(new Blob([malformedBytes], { type: 'image/png' }));
+      } catch (err) {
+        rejectedMalformed =
+          err instanceof Error && err.message === UNSUPPORTED_OR_CORRUPT_IMAGE_ERROR;
+      }
+      assert(rejectedMalformed, 'Cabeçalho malformado, truncado ou com dimensão zero deve falhar com mensagem segura');
+    }
+
+    // 4. Falha de decode em createImageBitmap() e bitmap malformado 0×0 pós-decode (sem fallback 1×1)
+    const origCreateImageBitmap = (globalThis as Record<string, unknown>).createImageBitmap;
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    try {
+      (globalThis as Record<string, unknown>).document = {
+        createElement: () => ({ width: 0, height: 0, getContext: () => null }),
+      };
+
+      // Caso A: createImageBitmap rejeita com erro nativo em inglês -> traduzido para PT
+      let bitmapCalledOnOversized = false;
+      (globalThis as Record<string, unknown>).createImageBitmap = async () => {
+        bitmapCalledOnOversized = true;
+        throw new Error('The source image could not be decoded.');
+      };
+      let oversizedPreDecodeBlocked = false;
+      try {
+        await processProductPhotoTo96Px(new Blob([bigPngBytes], { type: 'image/png' }));
+      } catch (err) {
+        oversizedPreDecodeBlocked = err instanceof Error && err.message.includes('6000 px');
+      }
+      assert(
+        oversizedPreDecodeBlocked && !bitmapCalledOnOversized,
+        'Cabeçalho > 6000 px deve bloquear antes sequer de chamar createImageBitmap()'
+      );
+
+      let decodeErrMsg = '';
+      try {
+        await processProductPhotoTo96Px(new Blob([makeJpeg(400, 300)], { type: 'image/jpeg' }));
+      } catch (err) {
+        decodeErrMsg = err instanceof Error ? err.message : '';
+      }
+      assert(
+        decodeErrMsg === UNSUPPORTED_OR_CORRUPT_IMAGE_ERROR,
+        'Falha em createImageBitmap() deve devolver mensagem amigável em português'
+      );
+
+      // Caso B: createImageBitmap devolve 0×0 malformado -> rejeita pós-decode antes do canvas 1×1 e fecha bitmap
+      let bitmapClosed = false;
+      (globalThis as Record<string, unknown>).createImageBitmap = async () => ({
+        width: 0,
+        height: 0,
+        close: () => {
+          bitmapClosed = true;
+        },
+      });
+      let postDecodeRejected = false;
+      try {
+        await processProductPhotoTo96Px(new Blob([makeWebpVp8(300, 300)], { type: 'image/webp' }));
+      } catch (err) {
+        postDecodeRejected =
+          err instanceof Error && err.message === UNSUPPORTED_OR_CORRUPT_IMAGE_ERROR;
+      }
+      assert(
+        postDecodeRejected && bitmapClosed,
+        'Bitmap pós-decode com dimensões <= 0 deve ser rejeitado (sem fallback 1×1) e libertado com close()'
+      );
+    } finally {
+      if (origCreateImageBitmap === undefined) {
+        delete (globalThis as Record<string, unknown>).createImageBitmap;
+      } else {
+        (globalThis as Record<string, unknown>).createImageBitmap = origCreateImageBitmap;
+      }
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
+
+    // 5. Verificação de contratos em frontend/app.ts: feedback parcial de falha, Escape/fecho, race no editor e troca rápida de empresa
+    const appTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/app.ts'), 'utf8');
+    assert(
+      appTs.includes("Artigo guardado, mas não foi possível gravar a fotografia neste dispositivo.") &&
+        appTs.includes('let photoSaveFailed = false;'),
+      'product-form deve exibir aviso explícito quando a foto falha mas os dados comerciais são gravados'
+    );
+    assert(
+      appTs.includes('accept="image/jpeg,image/png,image/webp"'),
+      'Input de foto no editor deve restringir seletor a JPEG, PNG e WebP'
+    );
+    assert(
+      appTs.includes('this.editingProduct.id !== targetProductId') &&
+        appTs.includes('const targetProductId = this.editingProduct.id;'),
+      'select-product-photo deve validar se o editor ainda está aberto no mesmo productId após await'
+    );
+    const escapeBlockIdx = appTs.indexOf('if (this.editingProduct || this.editingCustomer || this.editingSupplier)');
+    const escapeBlockSlice = appTs.slice(escapeBlockIdx, escapeBlockIdx + 220);
+    assert(
+      escapeBlockSlice.includes('this.clearEditingProductPhotoDraft()'),
+      'Tecla Escape deve revogar o ObjectURL temporário via clearEditingProductPhotoDraft()'
+    );
+    const stockPanelIdx = appTs.indexOf("case 'open-stock-movement-panel':");
+    const stockPanelSlice = appTs.slice(stockPanelIdx, stockPanelIdx + 900);
+    assert(
+      stockPanelSlice.includes('this.clearEditingProductPhotoDraft()'),
+      'open-stock-movement-panel deve limpar o rascunho de foto ao fechar o editor'
+    );
+    const scheduleIdx = appTs.indexOf('private scheduleTouchCatalogPhotoLoad(');
+    const scheduleSlice = appTs.slice(scheduleIdx, scheduleIdx + 2500);
+    assert(
+      scheduleSlice.includes('this.ensureProductPhotosLoaded(productIds, targetCompanyId)') &&
+        scheduleSlice.includes('expectedCompanyId?: string') &&
+        scheduleSlice.includes('if (this.activeCompany.id === targetCompanyId)'),
+      'scheduleTouchCatalogPhotoLoad e ensureProductPhotosLoaded devem validar empresa activa nos microtasks e no finally'
     );
   });
 

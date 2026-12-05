@@ -163,8 +163,17 @@ export function renderCatalogProductCollection(params: {
   action: 'add-to-cart' | 'add-suggested-to-cart';
   isSuspended: boolean;
   isSuggestion?: boolean;
+  photoUrls?: ReadonlyMap<string, string>;
 }): string {
-  const { products, cart, mode, action, isSuspended, isSuggestion = false } = params;
+  const {
+    products,
+    cart,
+    mode,
+    action,
+    isSuspended,
+    isSuggestion = false,
+    photoUrls,
+  } = params;
 
   if (mode === 'touch') {
     const minCardHeightClass = isSuggestion ? 'min-h-[88px]' : 'min-h-[92px]';
@@ -174,6 +183,7 @@ export function renderCatalogProductCollection(params: {
           .map((prod) => {
             const inCart = cart.find((c) => c.productId === prod.id);
             const outOfStock = Boolean(prod.trackStock && (prod.stockQty ?? 0) <= 0);
+            const photoUrl = photoUrls?.get(prod.id);
             return `
               <button
                 type="button"
@@ -192,7 +202,22 @@ export function renderCatalogProductCollection(params: {
                   <span class="font-mono truncate">${escapeHtml(prod.code)} · ${escapeHtml(prod.category || 'Geral')}</span>
                   ${isSuggestion ? renderCardStockMeta(prod) : `<span class="tabular-nums shrink-0 text-slate-600">${formatCatalogIvaLabel(prod.ivaRate)}</span>`}
                 </div>
-                <div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug my-1">${escapeHtml(prod.name)}</div>
+                ${
+                  photoUrl
+                    ? `<div class="flex items-center gap-2 my-1 w-full min-w-0">
+                        <img
+                          src="${escapeHtml(photoUrl)}"
+                          width="44"
+                          height="44"
+                          loading="lazy"
+                          decoding="async"
+                          alt=""
+                          class="w-11 h-11 rounded-md object-cover border border-slate-200/80 bg-slate-100 shrink-0"
+                        />
+                        <div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug min-w-0 flex-1">${escapeHtml(prod.name)}</div>
+                      </div>`
+                    : `<div class="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug my-1">${escapeHtml(prod.name)}</div>`
+                }
                 <div class="space-y-1 w-full pt-1 border-t border-slate-100">
                   <div class="flex items-center justify-between gap-1 w-full">
                     <span class="text-xs font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(prod.price)} Kz</span>

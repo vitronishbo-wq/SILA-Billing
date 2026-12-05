@@ -23,6 +23,10 @@ import {
 import { seriesStorage } from '../core/seriesManager';
 import { generateUniqueEntityId } from '../core/terminalId';
 import {
+  buildProductPhotoKey,
+  type ProductPhotoMimeType,
+} from '../core/productPhoto';
+import {
   AgtOperationEnvironment,
   AngolaLegalNature,
   AngolaTaxRegime,
@@ -133,6 +137,15 @@ export interface CompanyWorkspaceBundle {
   posDraft: PosWorkspaceDraft | null;
   hasPreMigrationBackup: boolean;
   requiresCompanyOnboarding?: boolean;
+}
+
+export interface LocalProductPhotoRecord {
+  id: string; // `${companyId}:${productId}`
+  companyId: string;
+  productId: string;
+  blob: Blob;
+  mimeType: ProductPhotoMimeType;
+  updatedAtIso: string;
 }
 
 export interface RegisterCompanyInput {
@@ -296,6 +309,14 @@ const REQUIRED_SCHEMA: StoreSchemaSpec[] = [
     name: 'security_audit_logs',
     keyPath: 'id',
     indexes: [{ name: 'by_company', keyPath: 'companyId', unique: false }],
+  },
+  {
+    name: 'product_photos',
+    keyPath: 'id',
+    indexes: [
+      { name: 'by_company', keyPath: 'companyId', unique: false },
+      { name: 'by_product', keyPath: 'productId', unique: false },
+    ],
   },
 ];
 
@@ -756,6 +777,186 @@ async function deleteBatchFromStore(storeName: string, ids: string[]): Promise<v
       });
     }
   });
+}
+
+// ===== Helpers Fail-Safe para store local `product_photos` (nunca grava Blob em meta; nunca lança para UI) =====
+
+async function getProductPhotoSafe(
+  companyId: string,
+  productId: string
+): Promise<LocalProductPhotoRecord | null> {
+  const cid = String(companyId || '').trim();
+  const pid = String(productId || '').trim();
+  if (!cid || !pid) return null;
+  try {
+    return await withDbRetry(async (db) => {
+      if (!db.objectStoreNames.contains('product_photos')) return null;
+      return new Promise<LocalProductPhotoRecord | null>((resolve) => {
+        try {
+          const tx = db.transaction('product_photos', 'readonly');
+          const req = tx.objectStore('product_photos').get(buildProductPhotoKey(cid, pid));
+          req.onsuccess = () => {
+            const rec = req.result as LocalProductPhotoRecord | undefined;
+            resolve(rec && rec.blob ? rec : null);
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function getProductPhotosForIdsSafe(
+  companyId: string,
+  productIds: string[]
+): Promise<Map<string, LocalProductPhotoRecord>> {
+  const result = new Map<string, LocalProductPhotoRecord>();
+  const cid = String(companyId || '').trim();
+  if (!cid || !productIds || productIds.length === 0) return result;
+  const uniqueIds = Array.from(
+    new Set(productIds.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) return result;
+
+  try {
+    await withDbRetry(async (db) => {
+      if (!db.objectStoreNames.contains('product_photos')) return;
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction('product_photos', 'readonly');
+          const store = tx.objectStore('product_photos');
+          let remaining = uniqueIds.length;
+          for (const pid of uniqueIds) {
+            const req = store.get(buildProductPhotoKey(cid, pid));
+            req.onsuccess = () => {
+              const rec = req.result as LocalProductPhotoRecord | undefined;
+              if (rec && rec.blob) {
+                result.set(pid, rec);
+              }
+              remaining -= 1;
+              if (remaining <= 0) resolve();
+            };
+            req.onerror = () => {
+              remaining -= 1;
+              if (remaining <= 0) resolve();
+            };
+          }
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    });
+  } catch {
+    // Falha silenciosa garantida (IndexedDB bloqueado/indisponível nunca interrompe catálogo)
+  }
+  return result;
+}
+
+async function saveProductPhotoSafe(
+  companyId: string,
+  productId: string,
+  blob: Blob,
+  mimeType: ProductPhotoMimeType
+): Promise<boolean> {
+  const cid = String(companyId || '').trim();
+  const pid = String(productId || '').trim();
+  if (!cid || !pid || !blob) return false;
+  try {
+    return await withDbRetry(async (db) => {
+      if (!db.objectStoreNames.contains('product_photos')) return false;
+      const record: LocalProductPhotoRecord = {
+        id: buildProductPhotoKey(cid, pid),
+        companyId: cid,
+        productId: pid,
+        blob,
+        mimeType,
+        updatedAtIso: new Date().toISOString(),
+      };
+      return new Promise<boolean>((resolve) => {
+        try {
+          const tx = db.transaction('product_photos', 'readwrite');
+          tx.objectStore('product_photos').put(record);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function deleteProductPhotoSafe(companyId: string, productId: string): Promise<boolean> {
+  const cid = String(companyId || '').trim();
+  const pid = String(productId || '').trim();
+  if (!cid || !pid) return false;
+  try {
+    return await withDbRetry(async (db) => {
+      if (!db.objectStoreNames.contains('product_photos')) return false;
+      return new Promise<boolean>((resolve) => {
+        try {
+          const tx = db.transaction('product_photos', 'readwrite');
+          tx.objectStore('product_photos').delete(buildProductPhotoKey(cid, pid));
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function deleteProductPhotosByIndexSafe(
+  indexName: 'by_company' | 'by_product',
+  keys: string[]
+): Promise<void> {
+  const cleanKeys = Array.from(new Set(keys.map((k) => String(k || '').trim()).filter(Boolean)));
+  if (cleanKeys.length === 0) return;
+  try {
+    await withDbRetry(async (db) => {
+      if (!db.objectStoreNames.contains('product_photos')) return;
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction('product_photos', 'readwrite');
+          const store = tx.objectStore('product_photos');
+          if (!store.indexNames.contains(indexName)) {
+            resolve();
+            return;
+          }
+          const idx = store.index(indexName);
+          for (const key of cleanKeys) {
+            const keyReq = idx.getAllKeys(IDBKeyRange.only(key));
+            keyReq.onsuccess = () => {
+              const primaryKeys = (keyReq.result || []) as IDBValidKey[];
+              for (const pk of primaryKeys) {
+                store.delete(pk);
+              }
+            };
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    });
+  } catch {
+    // Falha silenciosa garantida
+  }
 }
 
 function inferProductCategory(p: Product): string {
@@ -1981,6 +2182,7 @@ export const localDb = {
     for (const pr of purList) {
       await deleteFromStore('purchases', pr.id);
     }
+    await deleteProductPhotosByIndexSafe('by_company', [companyId]);
     await deleteFromStore('meta', `app_settings:${companyId}`);
   },
   getAllCompanies: () => getAllFromStore<CompanyRecord>('companies'),
@@ -2110,8 +2312,28 @@ export const localDb = {
     }));
     return putBatchInStore('products', prepared);
   },
-  deleteProduct: (id: string) => deleteFromStore('products', id),
-  deleteProductsBatch: (ids: string[]) => deleteBatchFromStore('products', ids),
+  deleteProduct: async (id: string) => {
+    await deleteFromStore('products', id);
+    await deleteProductPhotosByIndexSafe('by_product', [id]);
+  },
+  deleteProductsBatch: async (ids: string[]) => {
+    await deleteBatchFromStore('products', ids);
+    await deleteProductPhotosByIndexSafe('by_product', ids);
+  },
+  getProductPhoto: (companyId: string, productId: string) =>
+    getProductPhotoSafe(companyId, productId),
+  getProductPhotosForIds: (companyId: string, productIds: string[]) =>
+    getProductPhotosForIdsSafe(companyId, productIds),
+  saveProductPhoto: (
+    companyId: string,
+    productId: string,
+    blob: Blob,
+    mimeType: ProductPhotoMimeType
+  ) => saveProductPhotoSafe(companyId, productId, blob, mimeType),
+  deleteProductPhoto: (companyId: string, productId: string) =>
+    deleteProductPhotoSafe(companyId, productId),
+  deleteCompanyProductPhotos: (companyId: string) =>
+    deleteProductPhotosByIndexSafe('by_company', [companyId]),
   saveCustomer: (c: Customer, companyId: string) => {
     const resolvedCompanyId = String(companyId || c.companyId || '').trim();
     if (!resolvedCompanyId) {
