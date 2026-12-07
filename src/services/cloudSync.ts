@@ -4,6 +4,7 @@ import {
   doc,
   getCountFromServer,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -311,6 +312,75 @@ export async function ensureCompanyRegisteredCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `companies/${companyId}`);
   }
+}
+
+/**
+ * Confirma no servidor do Firestore que a empresa está oficialmente registada
+ * e vinculada à conta Google verificada (anti-bypass: nunca aceita apenas cache local).
+ */
+export async function confirmOfficialCompanyRegistrationCloud(
+  company: CompanyRecord
+): Promise<{ confirmedAtIso: string; ownerUid: string; ownerEmail: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.uid || !user.emailVerified) {
+    throw new Error(
+      'Inicie sessão com uma conta Google verificada para confirmar o registo oficial da empresa.'
+    );
+  }
+
+  const companyId = sanitizeId(company.id);
+  if (!companyId) {
+    throw new Error('Identificador de empresa inválido para confirmação na Cloud.');
+  }
+
+  await ensureCompanyRegisteredCloud(company, true);
+
+  const companyRef = doc(db, 'companies', companyId);
+  const memberRef = doc(db, 'companies', companyId, 'members', user.uid);
+
+  const readServer = async (ref: ReturnType<typeof doc>) => {
+    try {
+      return await getDocFromServer(ref);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('failed to get document from server')) {
+        throw new Error(
+          'É necessária ligação à internet para confirmar o registo oficial da empresa no servidor.'
+        );
+      }
+      throw err;
+    }
+  };
+
+  const compSnap = await readServer(companyRef);
+  if (!compSnap || !compSnap.exists()) {
+    throw new Error(
+      'O registo da empresa não foi confirmado no Firestore. Verifique a ligação e tente novamente.'
+    );
+  }
+
+  const cd = compSnap.data() || {};
+  const cloudOwnerUid = String(cd.ownerUid || '').trim();
+  const cloudOwnerEmail = String(cd.ownerEmail || user.email || '').trim();
+
+  if (cloudOwnerUid !== user.uid) {
+    const memberSnap = await readServer(memberRef).catch(() => null);
+    const md = memberSnap && memberSnap.exists() ? memberSnap.data() : null;
+    const isActiveMember = Boolean(
+      md && md.uid === user.uid && md.active !== false && md.status !== 'suspended'
+    );
+    if (!isActiveMember) {
+      throw new Error(
+        'Esta empresa já se encontra associada a outra conta Google no servidor.'
+      );
+    }
+  }
+
+  return {
+    confirmedAtIso: new Date().toISOString(),
+    ownerUid: cloudOwnerUid || user.uid,
+    ownerEmail: cloudOwnerEmail || String(user.email || ''),
+  };
 }
 
 export async function upsertCompanyMemberCloud(
@@ -2872,6 +2942,8 @@ export async function pullOwnedCompaniesFromCloud(): Promise<CompanyRecord[]> {
           allowManagerCancel: Boolean(cd.allowManagerCancel ?? false),
           ownerUid: String(cd.ownerUid || user.uid),
           ownerEmail: String(cd.ownerEmail || user.email || ''),
+          cloudRegistrationConfirmedAtIso: now,
+          cloudRegistrationConfirmedUid: user.uid,
           termsAcceptedVersion: cd.termsAcceptedVersion
             ? String(cd.termsAcceptedVersion)
             : undefined,
@@ -2914,6 +2986,8 @@ export async function pullOwnedCompaniesFromCloud(): Promise<CompanyRecord[]> {
           allowManagerCancel: Boolean(cd.allowManagerCancel ?? false),
           ownerUid: String(cd.ownerUid || user.uid),
           ownerEmail: JAIMONA_OWNER_EMAIL,
+          cloudRegistrationConfirmedAtIso: now,
+          cloudRegistrationConfirmedUid: user.uid,
           syncState: 'synced',
           synced: true,
           createdAtIso: now,

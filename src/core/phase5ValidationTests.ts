@@ -123,9 +123,24 @@ import {
   renderSilaGeometricMark,
 } from '../../frontend/ui/brandIdentity.ts';
 import {
+  renderAnonymousTrialBanner,
+  renderAnonymousTrialBlockingPanel,
   renderNewCompanyModal,
   renderTenantOnboardingView,
 } from '../../frontend/ui/multicompanyModals.ts';
+import {
+  ANON_TRIAL_LOCALSTORAGE_KEY,
+  ANON_TRIAL_MAX_DOCUMENTS,
+  ANON_TRIAL_MAX_HOURS,
+  ANON_TRIAL_META_KEY,
+  ANON_TRIAL_WARNING_MESSAGE,
+  canStartAdditionalCompanyOnTerminal,
+  evaluateTerminalAnonymousTrial,
+  isCompanyOfficiallyGoogleRegistered,
+  mergeTerminalTrialRecords,
+  readTerminalTrialFromLocalStorage,
+  type AnonymousTerminalTrialRecord,
+} from './anonymousTrial.ts';
 import {
   hashMemberPin,
   validatePinFormat,
@@ -6183,6 +6198,796 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         appTs.includes('new IntersectionObserver(') &&
         appTs.includes('id="pos-touch-catalog-scroll"'),
       'Catálogo Touch deve usar IntersectionObserver pós-paint apenas para os produtos visíveis/abertos na tela'
+    );
+  });
+
+  await test('5.28 Trial Anónimo por Terminal (72h ou 10 docs), Anti-Bypass Google/Firestore, 2.ª Empresa, Modo Produção e Bloqueio Não-Destrutivo', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    const baseStartIso = '2026-12-01T08:00:00.000Z';
+    const mkAnonCompany = (id: string, createdAtIso = baseStartIso) => ({
+      id,
+      normalizedNif: '5003069940',
+      profile: {
+        ...JAIMONA_COMPANY,
+        legalName: 'Comercial Esperança Lda',
+        shortName: 'Esperança',
+        nif: '5003069940',
+      },
+      status: 'active' as const,
+      plan: {
+        planTier: 'FREE' as const,
+        commercialActive: false,
+        maxUsers: null,
+        maxInvoicesPerMonth: null,
+        updatedAtIso: createdAtIso,
+      },
+      baseSequence: 0,
+      allowManagerCancel: false,
+      synced: false,
+      createdAtIso,
+      updatedAtIso: createdAtIso,
+    });
+
+    const compAnon = mkAnonCompany('comp_trial_1', baseStartIso);
+    const baseTrial: AnonymousTerminalTrialRecord = {
+      anonTrialStartedAtIso: baseStartIso,
+      anonDocumentsCount: 0,
+      anonTrialCompanyId: compAnon.id,
+      maxObservedIso: baseStartIso,
+      updatedAtIso: baseStartIso,
+    };
+
+    // 1. Estado inicial ACTIVE (72h / 10 docs)
+    const evalActive = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: baseTrial,
+      authUser: null,
+      nowIso: '2026-12-01T12:00:00.000Z',
+    });
+    assert(
+      evalActive.stage === 'ACTIVE' &&
+        !evalActive.isExpired &&
+        !evalActive.isWarning &&
+        !evalActive.isOfficiallyRegistered &&
+        evalActive.maxHours === ANON_TRIAL_MAX_HOURS &&
+        evalActive.maxDocuments === ANON_TRIAL_MAX_DOCUMENTS &&
+        evalActive.remainingDocuments === 10 &&
+        evalActive.remainingHours > 67,
+      '1.ª empresa anónima deve arrancar imediatamente em estado ACTIVE com limite de 72h / 10 docs'
+    );
+
+    // 2. Aviso preventivo quando restam <= 24h OU <= 3 documentos
+    const evalWarnByTime = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: baseTrial,
+      authUser: null,
+      nowIso: '2026-12-03T09:00:00.000Z', // +49h -> restam 23h
+    });
+    assert(
+      evalWarnByTime.stage === 'WARNING' &&
+        evalWarnByTime.isWarning &&
+        !evalWarnByTime.isExpired &&
+        evalWarnByTime.warningMessage === ANON_TRIAL_WARNING_MESSAGE,
+      'Deve mostrar aviso preventivo exacto quando restam <= 24h'
+    );
+
+    const evalWarnByDocs = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: { ...baseTrial, anonDocumentsCount: 7 },
+      authUser: null,
+      nowIso: '2026-12-01T10:00:00.000Z',
+    });
+    assert(
+      evalWarnByDocs.stage === 'WARNING' &&
+        evalWarnByDocs.remainingDocuments === 3 &&
+        evalWarnByDocs.warningMessage === ANON_TRIAL_WARNING_MESSAGE,
+      'Deve mostrar aviso preventivo exacto quando restam <= 3 documentos (7/10 emitidos)'
+    );
+
+    // 3. Expiração ao atingir 10 documentos OU 72 horas (o que vencer primeiro)
+    const evalExpiredDocs = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: { ...baseTrial, anonDocumentsCount: 10 },
+      authUser: null,
+      nowIso: '2026-12-01T10:00:00.000Z',
+    });
+    assert(
+      evalExpiredDocs.stage === 'EXPIRED' &&
+        evalExpiredDocs.isExpired &&
+        evalExpiredDocs.expiredReason === 'DOCUMENTS_10' &&
+        Boolean(evalExpiredDocs.blockingMessage),
+      'Ao atingir 10 documentos efectivos sem Google deve expirar imediatamente por DOCUMENTS_10'
+    );
+
+    const expiredTimeTrial: AnonymousTerminalTrialRecord = {
+      ...baseTrial,
+      anonDocumentsCount: 2,
+      maxObservedIso: '2026-12-04T09:00:00.000Z', // +73h observadas
+    };
+    const evalExpiredTime = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: expiredTimeTrial,
+      authUser: null,
+      nowIso: '2026-12-04T09:00:00.000Z',
+    });
+    assert(
+      evalExpiredTime.stage === 'EXPIRED' &&
+        evalExpiredTime.isExpired &&
+        evalExpiredTime.expiredReason === 'TIME_72H',
+      'Ao atingir 72 horas sem Google deve expirar imediatamente por TIME_72H'
+    );
+
+    // 4. Protecção contra recuo do relógio (monotonicidade por maxObservedIso)
+    const mergedAfterRollback = mergeTerminalTrialRecords(
+      expiredTimeTrial,
+      null,
+      '2026-12-01T09:00:00.000Z'
+    );
+    const evalAfterRollback = evaluateTerminalAnonymousTrial({
+      company: compAnon,
+      trial: mergedAfterRollback,
+      authUser: null,
+      nowIso: '2026-12-01T09:00:00.000Z',
+    });
+    assert(
+      evalAfterRollback.isExpired && evalAfterRollback.expiredReason === 'TIME_72H',
+      'Recuar o relógio do dispositivo após 72h não deve reabrir o período inicial (maxObservedIso monotónico)'
+    );
+
+    // 5. Anti-bypass rigoroso: manipulação local sem sessão Google verificada + confirmação Firestore não desbloqueia
+    const spoofedLocalCompany = {
+      ...compAnon,
+      ownerUid: 'uid_spoofed',
+      ownerEmail: 'spoof@gmail.com',
+      synced: true,
+    };
+    const spoofedTrial: AnonymousTerminalTrialRecord = {
+      ...expiredTimeTrial,
+      registeredUid: 'uid_spoofed',
+      registeredAtIso: '2026-12-02T00:00:00.000Z',
+    };
+    assert(
+      !evaluateTerminalAnonymousTrial({
+        company: spoofedLocalCompany,
+        trial: spoofedTrial,
+        authUser: null,
+        nowIso: '2026-12-04T09:00:00.000Z',
+      }).isOfficiallyRegistered &&
+        !isCompanyOfficiallyGoogleRegistered({
+          company: {
+            ...spoofedLocalCompany,
+            cloudRegistrationConfirmedAtIso: '2026-12-04T10:00:00.000Z',
+            cloudRegistrationConfirmedUid: 'uid_spoofed',
+          },
+          authUser: { uid: 'uid_spoofed', email: 'spoof@gmail.com', emailVerified: false },
+        }).isOfficiallyRegistered &&
+        !isCompanyOfficiallyGoogleRegistered({
+          company: spoofedLocalCompany, // falta cloudRegistrationConfirmedAtIso / Uid
+          authUser: { uid: 'uid_spoofed', email: 'spoof@gmail.com', emailVerified: true },
+        }).isOfficiallyRegistered,
+      'Bypass local ou conta com emailVerified=false ou sem confirmação real na Cloud nunca pode activar a empresa'
+    );
+
+    // Activação legítima: Google verificado + confirmação Cloud -> REGISTERED não-destrutivo
+    const officiallyConfirmedCompany = {
+      ...spoofedLocalCompany,
+      ownerUid: 'uid_google_ok',
+      cloudRegistrationConfirmedUid: 'uid_google_ok',
+      cloudRegistrationConfirmedAtIso: '2026-12-04T10:05:00.000Z',
+    };
+    const evalRegistered = evaluateTerminalAnonymousTrial({
+      company: officiallyConfirmedCompany,
+      trial: evalExpiredDocs.usedDocuments > 0 ? { ...baseTrial, anonDocumentsCount: 10 } : baseTrial,
+      authUser: { uid: 'uid_google_ok', email: 'owner@empresa.ao', emailVerified: true },
+      nowIso: '2026-12-04T10:06:00.000Z',
+    });
+    assert(
+      evalRegistered.stage === 'REGISTERED' &&
+        evalRegistered.isOfficiallyRegistered &&
+        !evalRegistered.isExpired &&
+        !evalRegistered.requiresGoogleAuthForProduction,
+      'Sessão Google verificada + confirmação Cloud deve desbloquear para REGISTERED preservando dados locais'
+    );
+
+    // 6. Persistência real IndexedDB + localStorage, 1.ª empresa anónima, bloqueio 2.ª empresa e bloqueio Modo Produção
+    const origIndexedDb = (globalThis as Record<string, unknown>).indexedDB;
+    const origIdbKeyRange = (globalThis as Record<string, unknown>).IDBKeyRange;
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    const lsMap = new Map<string, string>();
+    const fakeLocalStorage = {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+    };
+    const createDomList = (names: () => string[]) => ({
+      contains: (n: string) => names().includes(n),
+      get length() {
+        return names().length;
+      },
+      item: (i: number) => names()[i] ?? null,
+    });
+    const storeNames = [
+      'meta',
+      'settings',
+      'products',
+      'customers',
+      'invoices',
+      'drafts',
+      'companies',
+      'company_members',
+      'company_roles',
+      'security_audit_logs',
+      'sync_queue',
+      'cash_sessions',
+      'cash_movements',
+      'stock_movements',
+      'suppliers',
+      'purchases',
+      'product_photos',
+    ];
+    type TrialStoreDef = {
+      keyPath: string;
+      rows: Map<string, Record<string, unknown>>;
+      indexes: Map<string, { keyPath: string; unique: boolean }>;
+    };
+    const memStores = new Map<string, TrialStoreDef>();
+    for (const s of storeNames) {
+      memStores.set(s, {
+        keyPath: s === 'meta' ? 'key' : 'id',
+        rows: new Map(),
+        indexes: new Map(
+          s === 'meta'
+            ? []
+            : s === 'product_photos'
+              ? [['by_company', { keyPath: 'companyId', unique: false }]]
+              : [['by_company', { keyPath: 'companyId', unique: false }]]
+        ),
+      });
+    }
+    const makeReq = <T>() => ({
+      result: undefined as unknown as T,
+      error: null as unknown,
+      onsuccess: null as ((ev?: unknown) => void) | null,
+      onerror: null as ((ev?: unknown) => void) | null,
+      onupgradeneeded: null as ((ev?: unknown) => void) | null,
+      onblocked: null as ((ev?: unknown) => void) | null,
+      transaction: null as unknown,
+    });
+    const wrapTx = (mode: 'readonly' | 'readwrite') => {
+      const tx: Record<string, unknown> = {
+        oncomplete: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onabort: null as (() => void) | null,
+        objectStore: (storeName: string) => {
+          const def = memStores.get(storeName);
+          if (!def) throw new Error(`Store inexistente: ${storeName}`);
+          return {
+            indexNames: createDomList(() => Array.from(def.indexes.keys())),
+            createIndex: (name: string, keyPath: string, opts?: { unique?: boolean }) => {
+              def.indexes.set(name, { keyPath, unique: Boolean(opts?.unique) });
+            },
+            get: (key: string) => {
+              const r = makeReq<unknown>();
+              queueMicrotask(() => {
+                r.result = def.rows.get(String(key));
+                (r.onsuccess as (() => void) | null)?.();
+              });
+              return r;
+            },
+            getAll: (query?: { value?: string }) => {
+              const r = makeReq<unknown[]>();
+              queueMicrotask(() => {
+                const all = Array.from(def.rows.values());
+                r.result = query?.value !== undefined
+                  ? all.filter((row) => String(row[def.keyPath]) === String(query.value))
+                  : all;
+                (r.onsuccess as (() => void) | null)?.();
+              });
+              return r;
+            },
+            put: (val: Record<string, unknown>) => {
+              if (mode === 'readonly') throw new Error('ReadOnly');
+              const pk = String(val[def.keyPath]);
+              def.rows.set(pk, val);
+              const r = makeReq<string>();
+              queueMicrotask(() => {
+                r.result = pk;
+                (r.onsuccess as (() => void) | null)?.();
+              });
+              return r;
+            },
+            delete: (key: string) => {
+              if (mode === 'readonly') throw new Error('ReadOnly');
+              def.rows.delete(String(key));
+              const r = makeReq<undefined>();
+              queueMicrotask(() => {
+                (r.onsuccess as (() => void) | null)?.();
+              });
+              return r;
+            },
+            index: (idxName: string) => {
+              const idx = def.indexes.get(idxName);
+              if (!idx) throw new Error(`Index inexistente: ${idxName}`);
+              return {
+                getAll: (query?: { value?: string }) => {
+                  const r = makeReq<unknown[]>();
+                  queueMicrotask(() => {
+                    const all = Array.from(def.rows.values());
+                    r.result = query?.value !== undefined
+                      ? all.filter((row) => String(row[idx.keyPath]) === String(query.value))
+                      : all;
+                    (r.onsuccess as (() => void) | null)?.();
+                  });
+                  return r;
+                },
+                getAllKeys: (query?: { value?: string }) => {
+                  const r = makeReq<string[]>();
+                  queueMicrotask(() => {
+                    const matched: string[] = [];
+                    for (const [pk, row] of def.rows.entries()) {
+                      if (query?.value === undefined || String(row[idx.keyPath]) === String(query.value)) {
+                        matched.push(pk);
+                      }
+                    }
+                    r.result = matched;
+                    (r.onsuccess as (() => void) | null)?.();
+                  });
+                  return r;
+                },
+              };
+            },
+          };
+        },
+      };
+      queueMicrotask(() => {
+        (tx.oncomplete as (() => void) | null)?.();
+      });
+      return tx;
+    };
+    (globalThis as Record<string, unknown>).IDBKeyRange = {
+      only: (v: unknown) => ({ value: v }),
+    };
+    (globalThis as Record<string, unknown>).indexedDB = {
+      open: (_name: string, requestedVersion = 2) => {
+        const req = makeReq<Record<string, unknown>>();
+        queueMicrotask(() => {
+          req.result = {
+            version: requestedVersion,
+            objectStoreNames: createDomList(() => Array.from(memStores.keys())),
+            onversionchange: null,
+            onclose: null,
+            close: () => {},
+            transaction: (_names: string | string[], mode: 'readonly' | 'readwrite' = 'readonly') =>
+              wrapTx(mode),
+          };
+          (req.onsuccess as (() => void) | null)?.();
+        });
+        return req;
+      },
+    };
+    (globalThis as Record<string, unknown>).window = {
+      ...(typeof origWindow === 'object' && origWindow ? (origWindow as Record<string, unknown>) : {}),
+      localStorage: fakeLocalStorage,
+    };
+
+    try {
+      await localDb.resetTerminalAnonTrialForTests();
+
+      // 6a. 1.ª empresa local arranca imediatamente sem Google
+      const firstComp = await registerNewCompanyLocal({
+        legalName: 'Kwanza Mercado Inicial Lda',
+        shortName: 'Kwanza Mercado',
+        nif: '5417012233',
+        taxRegime: 'GERAL',
+        agtEnvironment: 'SIMULACAO',
+        cityCountry: 'Luanda, Angola',
+        termsAccepted: true,
+      });
+      const storedMetaTrial = memStores.get('meta')?.rows.get(ANON_TRIAL_META_KEY)?.value as
+        | AnonymousTerminalTrialRecord
+        | undefined;
+      const storedLsTrial = readTerminalTrialFromLocalStorage();
+      assert(
+        Boolean(firstComp.id) &&
+          storedMetaTrial?.anonTrialCompanyId === firstComp.id &&
+          storedLsTrial?.anonTrialCompanyId === firstComp.id &&
+          lsMap.has(ANON_TRIAL_LOCALSTORAGE_KEY) &&
+          storedMetaTrial?.anonDocumentsCount === 0,
+        '1.ª empresa anónima deve persistir o marco inicial em IndexedDB (meta) e localStorage'
+      );
+
+      // 6b. 2.ª empresa sem Google é bloqueada no domínio e em registerNewCompanyLocal
+      const secondGateBlocked = canStartAdditionalCompanyOnTerminal({
+        existingCompaniesCount: 1,
+        trial: storedMetaTrial || null,
+        authUser: null,
+      });
+      let secondAnonRejected = false;
+      try {
+        await registerNewCompanyLocal({
+          legalName: 'Segunda Empresa Sem Google Lda',
+          shortName: 'Segunda Empresa',
+          nif: '5417099988',
+          taxRegime: 'GERAL',
+          agtEnvironment: 'SIMULACAO',
+          cityCountry: 'Luanda, Angola',
+          termsAccepted: true,
+        });
+      } catch (err) {
+        secondAnonRejected = err instanceof Error && err.message.includes('Google');
+      }
+      assert(
+        !secondGateBlocked.allowed && secondAnonRejected,
+        'Criar 2.ª empresa no mesmo terminal sem conta Google deve ser estritamente bloqueado'
+      );
+
+      // 6c. Contagem real de 10 documentos no terminal leva a expiração
+      for (let i = 0; i < 10; i++) {
+        await localDb.incrementTerminalAnonTrialDocument(
+          firstComp.id,
+          `2026-12-01T11:0${i % 10}:00.000Z`
+        );
+      }
+      const afterTenDocs = await localDb.getTerminalAnonTrial('2026-12-01T11:30:00.000Z');
+      const afterTenLs = readTerminalTrialFromLocalStorage();
+      assert(
+        afterTenDocs?.anonDocumentsCount === 10 && afterTenLs?.anonDocumentsCount === 10,
+        'Contador de documentos efectivos deve sincronizar entre IndexedDB e localStorage'
+      );
+
+      // 6d. Modo Produção AGT exige conta Google e confirmação oficial Cloud
+      let prodBlockedWithoutGoogle = false;
+      try {
+        await localDb.saveSettings(
+          {
+            companyId: firstComp.id,
+            company: {
+              ...firstComp.profile,
+              agtEnvironment: 'PRODUCAO',
+            },
+            defaultCashier: '01',
+            defaultOperator: '001',
+            defaultFormat: 'POS',
+            defaultDocType: 'FR',
+            defaultNotes: '',
+            autoPrintOnEmit: false,
+            hidePromotionalFooter: false,
+            allowCashierPriceEdit: false,
+            agtEnvironment: 'PRODUCAO',
+            updatedAtIso: '2026-12-01T11:35:00.000Z',
+          },
+          firstComp.id
+        );
+      } catch (err) {
+        prodBlockedWithoutGoogle =
+          err instanceof Error && err.message.includes('Modo Produção (AGT)');
+      }
+      assert(
+        prodBlockedWithoutGoogle,
+        'Activar Modo Produção (AGT) sem registo oficial Google/Cloud deve ser bloqueado'
+      );
+
+      // 6e. Com conta Google autenticada, criar 2.ª empresa funciona sem apagar a 1.ª
+      const secondWithGoogle = await registerNewCompanyLocal({
+        legalName: 'Segunda Empresa Google Lda',
+        shortName: 'Segunda Google',
+        nif: '5417099988',
+        taxRegime: 'GERAL',
+        agtEnvironment: 'SIMULACAO',
+        cityCountry: 'Luanda, Angola',
+        ownerUid: 'uid_google_real',
+        ownerEmail: 'dono@empresa.ao',
+        hasVerifiedGoogleAuth: true,
+        termsAccepted: true,
+      });
+      await localDb.markTerminalAnonTrialRegistered({
+        uid: 'uid_google_real',
+        email: 'dono@empresa.ao',
+        companyId: firstComp.id,
+        confirmedAtIso: '2026-12-01T12:00:00.000Z',
+      });
+      const companiesAfter = memStores.get('companies')?.rows;
+      assert(
+        Boolean(secondWithGoogle.id) &&
+          Boolean(companiesAfter?.has(firstComp.id)) &&
+          Boolean(companiesAfter?.has(secondWithGoogle.id)),
+        '2.ª empresa com Google autenticado deve ser permitida mantendo intacta a 1.ª empresa'
+      );
+    } finally {
+      if (origIndexedDb === undefined) {
+        delete (globalThis as Record<string, unknown>).indexedDB;
+      } else {
+        (globalThis as Record<string, unknown>).indexedDB = origIndexedDb;
+      }
+      if (origIdbKeyRange === undefined) {
+        delete (globalThis as Record<string, unknown>).IDBKeyRange;
+      } else {
+        (globalThis as Record<string, unknown>).IDBKeyRange = origIdbKeyRange;
+      }
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+    }
+
+    // 7. Contratos UI (Banner preventivo, Modal bloqueante sem fechar, SAF-T/consulta livres, 2.ª empresa)
+    const warnBannerHtml = renderAnonymousTrialBanner({
+      evaluation: evalWarnByDocs,
+      isOnline: true,
+      isSignedIn: false,
+      isSyncing: false,
+    });
+    assert(
+      warnBannerHtml.includes('data-trial-banner="warning"') &&
+        warnBannerHtml.includes(ANON_TRIAL_WARNING_MESSAGE) &&
+        warnBannerHtml.includes('data-action="trial-continue-google"') &&
+        warnBannerHtml.includes('Continuar com Google'),
+      'Aviso preventivo deve mostrar mensagem obrigatória e botão Continuar com Google'
+    );
+
+    const blockingDesktopHtml = renderAnonymousTrialBlockingPanel({
+      evaluation: evalExpiredDocs,
+      isOnline: true,
+      isSignedIn: false,
+      isSyncing: false,
+      isMobile: false,
+    });
+    assert(
+      blockingDesktopHtml.includes('data-trial-blocking-modal="true"') &&
+        blockingDesktopHtml.includes('data-action="trial-continue-google"') &&
+        blockingDesktopHtml.includes('Continuar com Google') &&
+        blockingDesktopHtml.includes('Histórico & SAF-T AO') &&
+        !blockingDesktopHtml.includes('data-action="close-') &&
+        !blockingDesktopHtml.includes('>Fechar<'),
+      'Bloqueio Desktop ao expirar não deve ter botão de fechar e deve manter Histórico & SAF-T AO acessíveis'
+    );
+
+    const newCompBlockedHtml = renderNewCompanyModal({
+      errorMessage: null,
+      isSubmitting: false,
+      isSignedIn: false,
+      requiresGoogleSignIn: true,
+      blockReason: 'Para criar uma segunda empresa neste terminal, inicie sessão com a sua conta Google.',
+    });
+    assert(
+      newCompBlockedHtml.includes('Conta Google obrigatória para nova empresa') &&
+        newCompBlockedHtml.includes('data-action="trial-continue-google"'),
+      'Modal de nova empresa deve exigir conta Google quando já existe empresa inicial no terminal'
+    );
+
+    const mobileSaleBlockedHtml = renderMobileOperationalView({
+      activeCompany: compAnon,
+      settings: {
+        companyId: compAnon.id,
+        company: compAnon.profile,
+        defaultCashier: '01',
+        defaultOperator: '001',
+        defaultFormat: 'POS',
+        defaultDocType: 'FR',
+        defaultNotes: '',
+        autoPrintOnEmit: false,
+        hidePromotionalFooter: false,
+        allowCashierPriceEdit: false,
+        updatedAtIso: baseStartIso,
+      },
+      companyMasterDraftProfile: null,
+      companyMasterDraftSettings: null,
+      companyMasterSection: 'ALL',
+      companySeries: [],
+      canManageCompanySettings: true,
+      companyFormError: null,
+      companyFormSavedNotice: false,
+      showRequestAgtSeriesForm: false,
+      confirmFinalizeSeriesId: null,
+      agtSeriesErrorMessage: null,
+      agtSeriesSuccessMessage: null,
+      showEstablishmentForm: false,
+      editingEstablishment: null,
+      establishmentError: null,
+      showWarehouseForm: false,
+      editingWarehouse: null,
+      warehouseError: null,
+      isOnline: true,
+      user: null,
+      mobileTab: 'SALE',
+      mobileCheckoutStep: 'CART',
+      cart: [],
+      products: [],
+      customers: [],
+      invoices: [],
+      selectedCustomerId: '999999999',
+      docType: 'FR',
+      paymentMethod: 'Dinheiro',
+      amountReceivedInput: '',
+      mobileSearchQuery: '',
+      mobileProductSearchInput: '',
+      lastEmittedInvoice: null,
+      showQuickProductModal: false,
+      showQuickCustomerModal: false,
+      showQuickCompanyModal: false,
+      showCustomerPickerModal: false,
+      editingMobileProduct: null,
+      editingCustomer: null,
+      editingCustomerCreditLimitInput: '',
+      showCustomerAdvancedFields: false,
+      mobileCustomerModalMode: 'QUICK',
+      canEditExistingCustomers: false,
+      quickCustomerDraft: {
+        name: '',
+        nif: '',
+        phone: '',
+        address: '',
+        locality: '',
+      },
+      operator: '001',
+      trialEvaluation: evalExpiredDocs,
+      requiresGoogleSignInForNewCompany: true,
+    });
+    assert(
+      mobileSaleBlockedHtml.includes('data-trial-blocking-modal="true"') &&
+        mobileSaleBlockedHtml.includes('data-action="mobile-tab-docs"') &&
+        mobileSaleBlockedHtml.includes('data-action="mobile-open-saft"'),
+      'Aba Vender Mobile quando expirada deve exibir bloqueio persistente com acesso a Documentos e SAF-T AO'
+    );
+
+    const mobileDocsWhenExpiredHtml = renderMobileOperationalView({
+      activeCompany: compAnon,
+      settings: {
+        companyId: compAnon.id,
+        company: compAnon.profile,
+        defaultCashier: '01',
+        defaultOperator: '001',
+        defaultFormat: 'POS',
+        defaultDocType: 'FR',
+        defaultNotes: '',
+        autoPrintOnEmit: false,
+        hidePromotionalFooter: false,
+        allowCashierPriceEdit: false,
+        updatedAtIso: baseStartIso,
+      },
+      companyMasterDraftProfile: null,
+      companyMasterDraftSettings: null,
+      companyMasterSection: 'ALL',
+      companySeries: [],
+      canManageCompanySettings: true,
+      companyFormError: null,
+      companyFormSavedNotice: false,
+      showRequestAgtSeriesForm: false,
+      confirmFinalizeSeriesId: null,
+      agtSeriesErrorMessage: null,
+      agtSeriesSuccessMessage: null,
+      showEstablishmentForm: false,
+      editingEstablishment: null,
+      establishmentError: null,
+      showWarehouseForm: false,
+      editingWarehouse: null,
+      warehouseError: null,
+      isOnline: true,
+      user: null,
+      mobileTab: 'DOCS',
+      mobileCheckoutStep: 'CART',
+      cart: [],
+      products: [],
+      customers: [],
+      invoices: [],
+      selectedCustomerId: '999999999',
+      docType: 'FR',
+      paymentMethod: 'Dinheiro',
+      amountReceivedInput: '',
+      mobileSearchQuery: '',
+      mobileProductSearchInput: '',
+      lastEmittedInvoice: null,
+      showQuickProductModal: false,
+      showQuickCustomerModal: false,
+      showQuickCompanyModal: false,
+      showCustomerPickerModal: false,
+      editingMobileProduct: null,
+      editingCustomer: null,
+      editingCustomerCreditLimitInput: '',
+      showCustomerAdvancedFields: false,
+      mobileCustomerModalMode: 'QUICK',
+      canEditExistingCustomers: false,
+      quickCustomerDraft: {
+        name: '',
+        nif: '',
+        phone: '',
+        address: '',
+        locality: '',
+      },
+      operator: '001',
+      trialEvaluation: evalExpiredDocs,
+      requiresGoogleSignInForNewCompany: true,
+    });
+    assert(
+      mobileDocsWhenExpiredHtml.includes('data-trial-banner="expired"') &&
+        !mobileDocsWhenExpiredHtml.includes('data-trial-blocking-modal="true"'),
+      'Aba Documentos & SAF-T AO no Mobile deve permanecer 100% desbloqueada mesmo após expiração'
+    );
+
+    const wizardCompanyBlockedHtml = renderQuickOnboardingModal({
+      mode: 'WIZARD',
+      step: 'COMPANY',
+      hasActiveCompany: true,
+      activeCompany: compAnon,
+      settings: {
+        companyId: compAnon.id,
+        company: compAnon.profile,
+        defaultCashier: '01',
+        defaultOperator: '001',
+        defaultFormat: 'POS',
+        defaultDocType: 'FR',
+        defaultNotes: '',
+        autoPrintOnEmit: false,
+        hidePromotionalFooter: false,
+        allowCashierPriceEdit: false,
+        updatedAtIso: baseStartIso,
+      },
+      productsCount: 0,
+      customersCount: 1,
+      openCashSession: null,
+      isSignedIn: false,
+      isOnline: true,
+      showCreateCompanyForm: true,
+      isCreatingCompany: false,
+      companyFormError: null,
+      productBatch: null,
+      productDuplicateMode: 'SKIP',
+      productDefaultIvaRate: 14,
+      productPreviewFilter: 'ALL',
+      productPreviewPage: 1,
+      productImportError: null,
+      productImportNotice: null,
+      isCommittingProducts: false,
+      lastUndoableProductImport: null,
+      customerBatch: null,
+      customerDuplicateMode: 'SKIP',
+      customerPreviewFilter: 'ALL',
+      customerPreviewPage: 1,
+      customerImportError: null,
+      customerImportNotice: null,
+      isCommittingCustomers: false,
+      lastUndoableCustomerImport: null,
+      cashPrinterError: null,
+      cashPrinterNotice: null,
+      canCreateCompany: true,
+      canManageProducts: true,
+      canImportCustomers: true,
+      canManageSettings: true,
+      canOperateCash: true,
+      requiresGoogleSignInForNewCompany: true,
+      newCompanyBlockReason: 'Inicie sessão com Google para criar outra empresa.',
+    });
+    assert(
+      wizardCompanyBlockedHtml.includes('data-action="trial-continue-google"'),
+      'Assistente rápido ao criar 2.ª empresa sem Google deve exigir autenticação Google'
+    );
+
+    // 8. Contratos estáticos em frontend/app.ts e cloudSync.ts:
+    // pré-visualização/rascunho não incrementam contador; activação não abre modal de plano pago
+    const appTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/app.ts'), 'utf8');
+    const previewIdx = appTs.indexOf('private buildLivePreviewInvoice(');
+    const previewSlice = appTs.slice(previewIdx, previewIdx + 2200);
+    const testPrintIdx = appTs.indexOf("case 'quick-wizard-test-print':");
+    const testPrintSlice = appTs.slice(testPrintIdx, testPrintIdx + 2200);
+    const emitIdx = appTs.indexOf('private async emitCurrentInvoice(');
+    const syncIdx = appTs.indexOf('private async syncAllWithCloud(', emitIdx);
+    const emitSlice = appTs.slice(emitIdx, syncIdx > emitIdx ? syncIdx : emitIdx + 18000);
+    const ncIdx = appTs.indexOf('private async submitCreditNoteForm(');
+    const ncSlice = appTs.slice(ncIdx, ncIdx + 16000);
+    assert(
+      !previewSlice.includes('incrementTerminalAnonTrialDocument') &&
+        !testPrintSlice.includes('incrementTerminalAnonTrialDocument') &&
+        emitSlice.includes('incrementTerminalAnonTrialDocument') &&
+        ncSlice.includes('incrementTerminalAnonTrialDocument') &&
+        appTs.includes('await this.syncAllWithCloud(false);'),
+      'Apenas emissões reais (emitCurrentInvoice / submitCreditNoteForm) devem incrementar documentos anónimos, nunca pré-visualizações/rascunhos; activação Google não deve abrir modal comercial'
     );
   });
 

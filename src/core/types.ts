@@ -662,6 +662,8 @@ export interface CompanyRecord {
   allowManagerCancel: boolean;
   ownerUid?: string;
   ownerEmail?: string;
+  cloudRegistrationConfirmedAtIso?: string;
+  cloudRegistrationConfirmedUid?: string;
   termsAcceptedVersion?: string;
   termsAcceptedAtIso?: string;
   courtesyMonthKey?: string;

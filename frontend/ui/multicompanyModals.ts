@@ -1,4 +1,8 @@
 import { formatDateTimePt } from '../../src/core/billingEngine';
+import {
+  ANON_TRIAL_WARNING_MESSAGE,
+  type AnonymousTrialEvaluation,
+} from '../../src/core/anonymousTrial';
 import { formatRoleLabelPt } from '../../src/core/rbac';
 import {
   CompanyOperationalStatus,
@@ -114,8 +118,11 @@ export function renderNewCompanyModal(params: {
   errorMessage: string | null;
   isSubmitting: boolean;
   isSignedIn: boolean;
+  requiresGoogleSignIn?: boolean;
+  blockReason?: string | null;
 }): string {
-  const { errorMessage, isSubmitting, isSignedIn } = params;
+  const { errorMessage, isSubmitting, isSignedIn, requiresGoogleSignIn, blockReason } = params;
+  const blockedBySecondCompany = Boolean(requiresGoogleSignIn && !isSignedIn);
 
   return `
     <div class="fixed inset-0 z-50 bg-black/50 overflow-y-auto flex items-start sm:items-center justify-center p-3 sm:p-4">
@@ -139,16 +146,29 @@ export function renderNewCompanyModal(params: {
               : ''
           }
           ${
-            !isSignedIn
-              ? `<div class="p-2.5 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                  <span>Sem conta Google ligada, a empresa fica apenas neste dispositivo até iniciar sessão.</span>
+            blockedBySecondCompany
+              ? `<div class="p-3 rounded-lg border border-blue-200 bg-blue-50 text-xs text-blue-950 space-y-2.5">
+                  <div class="font-semibold text-blue-900">Conta Google obrigatória para nova empresa</div>
+                  <p class="leading-relaxed">${escapeHtml(
+                    blockReason ||
+                      'Este terminal já iniciou a utilização com uma empresa local. Para criar uma segunda empresa ou reiniciar, entre com a sua conta Google.'
+                  )}</p>
                   <button
                     type="button"
-                    data-action="signin-google"
-                    class="h-8 px-3 rounded-md bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0"
-                  >Entrar Google</button>
+                    data-action="trial-continue-google"
+                    class="w-full h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                  >Continuar com Google</button>
                 </div>`
-              : ''
+              : !isSignedIn
+                ? `<div class="p-2.5 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>Sem conta Google ligada, a empresa funciona em período inicial de 72h ou 10 documentos neste dispositivo.</span>
+                    <button
+                      type="button"
+                      data-action="signin-google"
+                      class="h-8 px-3 rounded-md bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    >Entrar Google</button>
+                  </div>`
+                : ''
           }
 
           <div>
@@ -299,7 +319,7 @@ export function renderNewCompanyModal(params: {
             >Cancelar</button>
             <button
               type="submit"
-              ${isSubmitting ? 'disabled' : ''}
+              ${isSubmitting || blockedBySecondCompany ? 'disabled' : ''}
               class="h-9 px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
             >${isSubmitting ? 'A validar NIF...' : 'Criar empresa'}</button>
           </div>
@@ -583,3 +603,195 @@ export function renderFriendlyGrowthModal(params: {
     </div>
   `;
 }
+
+export function renderAnonymousTrialBanner(params: {
+  evaluation: AnonymousTrialEvaluation | null | undefined;
+  isOnline: boolean;
+  isSignedIn: boolean;
+  isSyncing: boolean;
+  syncMessage?: string | null;
+  darkTheme?: boolean;
+}): string {
+  const { evaluation, isOnline, isSignedIn, isSyncing, syncMessage, darkTheme } = params;
+  if (!evaluation || evaluation.isOfficiallyRegistered) return '';
+  if (evaluation.stage !== 'WARNING' && evaluation.stage !== 'EXPIRED') return '';
+
+  const ctaLabel = isSyncing
+    ? 'A validar registo...'
+    : isSignedIn
+      ? 'Confirmar registo na Cloud'
+      : 'Continuar com Google';
+
+  if (evaluation.stage === 'WARNING') {
+    const hrsLeft = Math.max(0, Math.ceil(evaluation.remainingHours));
+    const docsLeft = Math.max(0, evaluation.remainingDocuments);
+    const toneClass = darkTheme
+      ? 'bg-amber-950/80 border-b border-amber-800/80 text-amber-100'
+      : 'bg-amber-50/95 border-b border-amber-200 text-amber-950';
+    const metaClass = darkTheme ? 'text-amber-300' : 'text-amber-800';
+    const btnClass = darkTheme
+      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+      : 'bg-slate-900 hover:bg-slate-800 text-white';
+
+    return `
+      <div
+        data-trial-banner="warning"
+        role="status"
+        class="relative z-10 px-3 sm:px-4 py-2 ${toneClass} flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+      >
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <span class="font-medium">${escapeHtml(evaluation.warningMessage || ANON_TRIAL_WARNING_MESSAGE)}</span>
+          <span class="text-[11px] font-mono tabular-nums ${metaClass}">(${docsLeft} doc(s) · ${hrsLeft}h restantes)</span>
+        </div>
+        <button
+          type="button"
+          data-action="trial-continue-google"
+          ${isSyncing ? 'disabled' : ''}
+          class="h-7 px-3 rounded-md ${btnClass} text-[11px] font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+        >${ctaLabel}</button>
+      </div>
+    `;
+  }
+
+  const expiredBg = darkTheme
+    ? 'bg-red-950/95 border-b border-red-800 text-red-100'
+    : 'bg-red-50 border-b border-red-200 text-red-950';
+  const expiredSub = darkTheme ? 'text-red-200' : 'text-red-800';
+
+  return `
+    <div
+      data-trial-banner="expired"
+      role="alert"
+      class="relative z-20 px-3 sm:px-4 py-2.5 ${expiredBg} flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0"
+    >
+      <div class="min-w-0 space-y-0.5">
+        <div class="font-semibold">
+          ${escapeHtml(evaluation.blockingMessage || ANON_TRIAL_WARNING_MESSAGE)}
+        </div>
+        <div class="text-[11px] ${expiredSub}">
+          ${
+            !isOnline
+              ? 'Ligue-se à internet para validar a conta Google e desbloquear novas emissões e cadastros. '
+              : syncMessage
+                ? `${escapeHtml(syncMessage)} · `
+                : ''
+          }Consulta e reimpressão de documentos antigos, clientes, artigos e exportação SAF-T AO continuam 100% disponíveis.
+        </div>
+      </div>
+      <button
+        type="button"
+        data-action="trial-continue-google"
+        ${isSyncing ? 'disabled' : ''}
+        class="h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+      >${ctaLabel}</button>
+    </div>
+  `;
+}
+
+export function renderAnonymousTrialBlockingPanel(params: {
+  evaluation: AnonymousTrialEvaluation;
+  isOnline: boolean;
+  isSignedIn: boolean;
+  isSyncing: boolean;
+  syncMessage?: string | null;
+  darkTheme?: boolean;
+  isMobile?: boolean;
+}): string {
+  const { evaluation, isOnline, isSignedIn, isSyncing, syncMessage, darkTheme, isMobile } = params;
+  if (!evaluation.isExpired || evaluation.isOfficiallyRegistered) return '';
+
+  const cardClass = darkTheme
+    ? 'bg-slate-900 border-slate-700 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
+  const subTextClass = darkTheme ? 'text-slate-300' : 'text-slate-600';
+  const boxClass = darkTheme
+    ? 'bg-slate-950/70 border-slate-800 text-slate-300'
+    : 'bg-slate-50 border-slate-200 text-slate-700';
+  const secBtnClass = darkTheme
+    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700';
+
+  const ctaLabel = isSyncing
+    ? 'A confirmar registo na Cloud...'
+    : isSignedIn
+      ? 'Confirmar registo com Google'
+      : 'Continuar com Google';
+
+  return `
+    <div
+      data-trial-blocking-modal="true"
+      class="absolute inset-0 z-20 ${darkTheme ? 'bg-slate-950/85' : 'bg-slate-900/55'} backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
+    >
+      <div class="w-full max-w-md rounded-2xl border ${cardClass} p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
+        <div class="space-y-1.5">
+          <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-600">
+            ${ICONS.lock}
+            <span>Registo Oficial Obrigatório</span>
+          </div>
+          <h2 class="text-base sm:text-lg font-bold leading-snug">
+            Período inicial concluído neste terminal
+          </h2>
+          <p class="text-xs sm:text-sm ${subTextClass} leading-relaxed">
+            ${escapeHtml(evaluation.blockingMessage || ANON_TRIAL_WARNING_MESSAGE)}
+          </p>
+        </div>
+
+        <div class="rounded-xl border ${boxClass} p-3 text-xs space-y-1.5">
+          <div class="font-semibold">Os seus dados locais estão 100% preservados:</div>
+          <ul class="space-y-1 list-disc pl-4">
+            <li>Novas emissões fiscais/comerciais e novos cadastros estão pausados até o registo oficial com Google.</li>
+            <li>Consulta, reimpressão de documentos antigos, clientes, artigos e exportação SAF-T AO continuam livres.</li>
+          </ul>
+        </div>
+
+        ${
+          !isOnline
+            ? `<div class="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-xs text-amber-900">
+                Sem ligação à internet neste momento. Ligue-se à internet para autenticar com Google e desbloquear o terminal.
+              </div>`
+            : syncMessage
+              ? `<div class="p-2.5 rounded-lg border border-red-300 bg-red-50 text-xs text-red-800">${escapeHtml(syncMessage)}</div>`
+              : ''
+        }
+
+        <div class="space-y-2 pt-1">
+          <button
+            type="button"
+            data-action="trial-continue-google"
+            ${isSyncing ? 'disabled' : ''}
+            class="w-full h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+          >${ctaLabel}</button>
+
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            ${
+              isMobile
+                ? `<button
+                    type="button"
+                    data-action="mobile-tab-docs"
+                    class="h-9 px-3 rounded-lg border ${secBtnClass} text-xs font-medium cursor-pointer"
+                  >Ver Documentos</button>
+                  <button
+                    type="button"
+                    data-action="mobile-open-saft"
+                    class="h-9 px-3 rounded-lg border ${secBtnClass} text-xs font-medium cursor-pointer"
+                  >Exportar SAF-T AO</button>`
+                : `<button
+                    type="button"
+                    data-action="nav"
+                    data-value="HISTORY"
+                    class="h-9 px-3 rounded-lg border ${secBtnClass} text-xs font-medium cursor-pointer"
+                  >Histórico & SAF-T AO</button>
+                  <button
+                    type="button"
+                    data-action="nav"
+                    data-value="CUSTOMERS"
+                    class="h-9 px-3 rounded-lg border ${secBtnClass} text-xs font-medium cursor-pointer"
+                  >Clientes / Artigos</button>`
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+

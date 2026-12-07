@@ -49,6 +49,14 @@ import {
   type ProductPhotoMimeType,
 } from '../src/core/productPhoto';
 import {
+  type AnonymousTerminalTrialRecord,
+  type AnonymousTrialEvaluation,
+  canStartAdditionalCompanyOnTerminal,
+  evaluateTerminalAnonymousTrial,
+  hasVerifiedGoogleSession,
+  maxIsoTimestamp,
+} from '../src/core/anonymousTrial';
+import {
   AngolaTaxRegime,
   AppSettings,
   buildInvoiceIssuerSnapshot,
@@ -260,6 +268,9 @@ const createPlatformCompanyClient = (
 const createStockMovementCloud = (
   ...args: Parameters<CloudSyncModule['createStockMovementCloud']>
 ) => loadCloudSync().then((m) => m.createStockMovementCloud(...args));
+const confirmOfficialCompanyRegistrationCloud = (
+  ...args: Parameters<CloudSyncModule['confirmOfficialCompanyRegistrationCloud']>
+) => loadCloudSync().then((m) => m.confirmOfficialCompanyRegistrationCloud(...args));
 const ensureCompanyRegisteredCloud = (
   ...args: Parameters<CloudSyncModule['ensureCompanyRegisteredCloud']>
 ) => loadCloudSync().then((m) => m.ensureCompanyRegisteredCloud(...args));
@@ -367,6 +378,8 @@ import {
 import {
   formatPlanLabelPt,
   type MasterAdminTab,
+  renderAnonymousTrialBanner,
+  renderAnonymousTrialBlockingPanel,
   renderCancelInvoiceModal,
   renderCompanySwitcherDropdown,
   renderFriendlyGrowthModal,
@@ -962,6 +975,7 @@ export class SilaBillingApp {
   private rbacAuditActionFilter = 'ALL';
   private lastUserActivityMs = Date.now();
   private inactivityCheckTimer: number | null = null;
+  private terminalAnonTrial: AnonymousTerminalTrialRecord | null = null;
 
   // Estado Segurança e Controlo Operacional (Módulo 10)
   private showOperatorSwitchModal = false;
@@ -1418,6 +1432,10 @@ export class SilaBillingApp {
         }
         break;
       }
+      case 'trial-continue-google': {
+        await this.continueWithGoogleTrialActivation();
+        break;
+      }
       case 'sync-now': {
         await this.syncAllWithCloud(true);
         break;
@@ -1430,6 +1448,7 @@ export class SilaBillingApp {
       }
       case 'open-quick-onboarding-wizard': {
         const hasCompany = !this.requiresCompanyOnboarding && Boolean(this.activeCompany.id);
+        if (hasCompany && this.blockActionForExpiredTrial()) return;
         this.showContextualHelpModal = false;
         stopVoiceGuidance();
         this.isSpeakingVoice = false;
@@ -1458,6 +1477,7 @@ export class SilaBillingApp {
   private applyWorkspaceBundle(data: CompanyWorkspaceBundle): void {
     this.activeCompany = data.activeCompany;
     this.companies = data.companies;
+    this.terminalAnonTrial = data.terminalAnonTrial ?? null;
     this.requiresCompanyOnboarding = Boolean(
       data.requiresCompanyOnboarding || !data.activeCompany.id
     );
@@ -1770,6 +1790,12 @@ export class SilaBillingApp {
         }
       });
       void this.loadOfflineIntegrityState(targetCompId);
+      void localDb
+        .touchTerminalAnonTrialNow()
+        .then((updatedTrial) => {
+          if (updatedTrial) this.terminalAnonTrial = updatedTrial;
+        })
+        .catch(() => null);
     } else {
       this.committedCheckoutOps = [];
       this.syncQueueEntries = [];
@@ -2079,6 +2105,111 @@ export class SilaBillingApp {
 
   private isCompanySuspended(): boolean {
     return this.activeCompany.status === 'suspended';
+  }
+
+  private getAnonymousTrialEvaluation(): AnonymousTrialEvaluation {
+    let latestInvoiceIso = '';
+    for (const inv of this.invoices) {
+      latestInvoiceIso = maxIsoTimestamp(latestInvoiceIso, inv.issuedAtIso, inv.createdAtIso);
+    }
+    return evaluateTerminalAnonymousTrial({
+      company: this.activeCompany,
+      trial: this.terminalAnonTrial,
+      authUser: this.user
+        ? {
+            uid: this.user.uid,
+            email: this.user.email,
+            emailVerified: this.user.emailVerified,
+          }
+        : null,
+      members: this.members,
+      supportCompanyId: this.supportCompanyId,
+      latestInvoiceIso: latestInvoiceIso || undefined,
+      fallbackCompanyInvoiceCount: this.invoices.length,
+    });
+  }
+
+  private canCreateAdditionalCompanyOnTerminal(): {
+    allowed: boolean;
+    requiresGoogleSignIn: boolean;
+    reason: string | null;
+  } {
+    const gate = canStartAdditionalCompanyOnTerminal({
+      existingCompaniesCount: this.companies.length,
+      trial: this.terminalAnonTrial,
+      authUser: this.user
+        ? {
+            uid: this.user.uid,
+            email: this.user.email,
+            emailVerified: this.user.emailVerified,
+          }
+        : null,
+    });
+    return {
+      allowed: gate.allowed,
+      requiresGoogleSignIn: !gate.allowed,
+      reason: gate.reason ?? null,
+    };
+  }
+
+  private isTrialExpiredBlocked(): boolean {
+    if (this.requiresCompanyOnboarding || !this.activeCompany.id) return false;
+    return this.getAnonymousTrialEvaluation().isExpired;
+  }
+
+  private blockActionForExpiredTrial(errorSetter?: (msg: string) => void): boolean {
+    if (!this.isTrialExpiredBlocked()) return false;
+    const msg =
+      'Período experimental terminado. Continue com Google para registar a empresa e desbloquear novas emissões e cadastros.';
+    if (errorSetter) {
+      errorSetter(msg);
+    } else {
+      this.syncMessage = msg;
+      this.showScannerFeedback(msg, true);
+    }
+    this.render();
+    return true;
+  }
+
+  private async continueWithGoogleTrialActivation(): Promise<void> {
+    if (!this.isOnline) {
+      this.syncMessage =
+        'Ligue-se à internet para continuar com Google e validar o registo na Cloud.';
+      this.showScannerFeedback(this.syncMessage, true);
+      this.render();
+      return;
+    }
+
+    if (!hasVerifiedGoogleSession(this.user)) {
+      try {
+        this.syncMessage = null;
+        await signInWithGoogle();
+      } catch (err) {
+        let autoAuthorized = false;
+        if (isUnauthorizedDomainError(err)) {
+          const healRes = await requestEnsureAuthDomains();
+          autoAuthorized = healRes.ok && (healRes.added.length > 0 || healRes.alreadyPresent);
+        }
+        this.syncMessage = formatFirebaseAuthErrorPt(err, autoAuthorized);
+        this.render();
+      }
+      return;
+    }
+
+    this.syncMessage = null;
+    await this.syncAllWithCloud(false);
+    const evalAfter = this.getAnonymousTrialEvaluation();
+    if (evalAfter.isOfficiallyRegistered) {
+      this.showScannerFeedback(
+        'Empresa registada com sucesso na Cloud. Acesso integral desbloqueado.',
+        false
+      );
+      this.render();
+    } else if (!this.syncMessage) {
+      this.syncMessage =
+        'Não foi possível confirmar o registo na Cloud. Verifique a ligação à internet e tente novamente.';
+      this.render();
+    }
   }
 
   private canViewCostPrices(): boolean {
@@ -4709,6 +4840,20 @@ export class SilaBillingApp {
       window.clearInterval(this.inactivityCheckTimer);
     }
     this.inactivityCheckTimer = window.setInterval(() => {
+      if (!this.isBooting && !this.requiresCompanyOnboarding && this.activeCompany.id) {
+        const prevStage = this.getAnonymousTrialEvaluation().stage;
+        void localDb
+          .touchTerminalAnonTrialNow()
+          .then((updatedTrial) => {
+            if (updatedTrial) {
+              this.terminalAnonTrial = updatedTrial;
+              if (this.getAnonymousTrialEvaluation().stage !== prevStage) {
+                this.render();
+              }
+            }
+          })
+          .catch(() => null);
+      }
       if (this.isTerminalLocked() || this.isBooting || this.requiresCompanyOnboarding) return;
       const mins = Math.max(1, Number(this.settings.inactivityLockMinutes ?? 10));
       if (Date.now() - this.lastUserActivityMs >= mins * 60_000) {
@@ -6267,6 +6412,7 @@ export class SilaBillingApp {
       }
       case 'mobile-open-quick-product': {
         if (!this.canManageCatalog()) return;
+        if (this.blockActionForExpiredTrial()) return;
         this.editingMobileProduct = null;
         this.showQuickProductForm = true;
         this.render();
@@ -6316,6 +6462,7 @@ export class SilaBillingApp {
       }
       case 'mobile-open-quick-customer': {
         if (!this.hasPerm('customers_create') && !this.hasPerm('customers_manage')) return;
+        if (this.blockActionForExpiredTrial()) return;
         this.quickCustomerError = null;
         this.showCustomerAdvancedFields = false;
         this.editingCustomer = null;
@@ -6467,6 +6614,7 @@ export class SilaBillingApp {
         break;
       }
       case 'mobile-add-product': {
+        if (this.blockActionForExpiredTrial()) return;
         const prodId = target.dataset.productId;
         const prod = this.products.find((p) => p.id === prodId);
         if (prod) {
@@ -6559,6 +6707,7 @@ export class SilaBillingApp {
         break;
       }
       case 'mobile-confirm-emit': {
+        if (this.blockActionForExpiredTrial()) return;
         const emittedOk = await this.emitCurrentInvoice(false);
         if (emittedOk) {
           this.mobileCheckoutStep = 'SUCCESS';
@@ -7152,7 +7301,7 @@ export class SilaBillingApp {
                 await localDb.savePurchase(pur, id);
               }
               if (cloudData.settings) {
-                await localDb.saveSettings(cloudData.settings, id).catch(() => null);
+                await localDb.saveSettings(cloudData.settings, id, { isCloudSync: true }).catch(() => null);
               }
               const refreshed = await loadCompanyWorkspace(id, this.getViewerIdentity());
               this.applyWorkspaceBundle(refreshed);
@@ -7245,6 +7394,7 @@ export class SilaBillingApp {
       }
       case 'toggle-quick-product': {
         if (!this.canManageCatalog()) return;
+        if (!this.showQuickProductForm && this.blockActionForExpiredTrial()) return;
         this.showQuickProductForm = !this.showQuickProductForm;
         this.quickProductError = null;
         if (this.showQuickProductForm) {
@@ -7334,6 +7484,7 @@ export class SilaBillingApp {
       }
       case 'add-to-cart': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const prod = this.products.find((p) => p.id === id);
         if (!prod) return;
         this.addProductToCart(prod);
@@ -7342,6 +7493,7 @@ export class SilaBillingApp {
       }
       case 'add-suggested-to-cart': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const prod = this.products.find((p) => p.id === id);
         if (!prod) return;
         this.addProductToCart(prod);
@@ -7445,6 +7597,7 @@ export class SilaBillingApp {
       }
       case 'toggle-quick-customer': {
         if (this.isCompanySuspended()) return;
+        if (!this.showQuickCustomerForm && this.blockActionForExpiredTrial()) return;
         this.showQuickCustomerForm = !this.showQuickCustomerForm;
         this.quickCustomerError = null;
         if (this.showQuickCustomerForm) {
@@ -7624,6 +7777,7 @@ export class SilaBillingApp {
       }
       case 'start-return-exchange': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const origin = this.invoices.find((i) => i.id === id);
         if (!origin || origin.status === 'cancelled') return;
         const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
@@ -7700,6 +7854,7 @@ export class SilaBillingApp {
       }
       case 'emit-invoice': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const autoPrint = value === 'print' || this.settings.autoPrintOnEmit;
         await this.emitCurrentInvoice(autoPrint);
         break;
@@ -7713,6 +7868,7 @@ export class SilaBillingApp {
       }
       case 'new-product': {
         if (!this.canManageCatalog()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const maxNumericCode = this.products.reduce((max, p) => {
           const n = parseInt(p.code.replace(/\D/g, ''), 10);
           return Number.isFinite(n) && n > max ? n : max;
@@ -7847,6 +8003,7 @@ export class SilaBillingApp {
       }
       case 'open-stock-movement-panel': {
         if (!this.canManageCatalog()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const rawType = value || 'ENTRADA_MERCADORIA';
         const presetType: 'ENTRADA_MERCADORIA' | 'DEVOLUCAO_CLIENTE' | 'AJUSTE_INVENTARIO' =
           rawType === 'DEVOLUCAO_CLIENTE'
@@ -8030,6 +8187,7 @@ export class SilaBillingApp {
       }
       case 'open-quick-stock': {
         if (!this.canManageCatalog()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const prod = this.products.find((p) => p.id === id);
         if (!prod) return;
         this.selectedProductDetailId = prod.id;
@@ -8049,6 +8207,7 @@ export class SilaBillingApp {
       }
       case 'sell-product-in-pos': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const prod = this.products.find((p) => p.id === id);
         if (!prod || !prod.active) return;
         this.addProductToCart(prod);
@@ -8111,6 +8270,7 @@ export class SilaBillingApp {
       }
       case 'new-customer': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const now = new Date().toISOString();
         const rand = Math.random().toString(36).slice(2, 6);
         this.isNewCustomer = true;
@@ -8246,6 +8406,7 @@ export class SilaBillingApp {
       }
       case 'open-settle-customer-account': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
         if (!id || id === directCustId) return;
         const openDebt = this.getCustomerOpenDebt(id);
@@ -8362,6 +8523,7 @@ export class SilaBillingApp {
       }
       case 'open-credit-note-panel': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const originInv = this.invoices.find((i) => i.id === id);
         if (!originInv || originInv.status === 'cancelled' || originInv.docType !== 'FR') return;
         this.openCreditNoteDrawer(originInv);
@@ -8396,6 +8558,7 @@ export class SilaBillingApp {
       }
       case 'convert-proforma-to-invoice': {
         if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
         const fp = this.invoices.find((i) => i.id === id);
         if (!fp || fp.docType !== 'FP' || fp.status === 'cancelled') return;
         const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
@@ -8652,6 +8815,10 @@ export class SilaBillingApp {
         }
         break;
       }
+      case 'trial-continue-google': {
+        await this.continueWithGoogleTrialActivation();
+        break;
+      }
       case 'signout-google': {
         await signOutFirebase();
         this.render();
@@ -8842,6 +9009,7 @@ export class SilaBillingApp {
       }
       case 'open-cash-panel': {
         if (!this.hasPerm('cash_own_shift') && !this.hasPerm('cash_all_shifts')) return;
+        if (this.blockActionForExpiredTrial()) return;
         const panel = value as
           | 'OPEN'
           | 'REFORCO'
@@ -8941,6 +9109,7 @@ export class SilaBillingApp {
       }
       case 'toggle-pos-quick-cash': {
         if (!this.hasPerm('cash_own_shift') && !this.hasPerm('cash_all_shifts')) return;
+        if (!this.posQuickCashPanel && this.blockActionForExpiredTrial()) return;
         const p = value as 'OPEN' | 'REFORCO' | 'SANGRIA';
         if (!p || this.posQuickCashPanel === p) {
           this.posQuickCashPanel = null;
@@ -8978,6 +9147,7 @@ export class SilaBillingApp {
       }
       case 'open-new-purchase': {
         if (!this.hasPerm('purchases_manage') && !this.canManageCatalog()) break;
+        if (this.blockActionForExpiredTrial()) break;
         const activeSups = this.suppliers.filter((s) => s.active !== false);
         const defaultSup =
           activeSups.find((s) => s.id === this.selectedSupplierDetailId) || activeSups[0] || null;
@@ -9163,6 +9333,7 @@ export class SilaBillingApp {
       }
       case 'new-supplier': {
         if (!this.canManageCatalog()) break;
+        if (this.blockActionForExpiredTrial()) break;
         this.purchasesSubView = 'SUPPLIERS';
         this.isNewSupplier = true;
         this.supplierFormError = null;
@@ -9397,6 +9568,7 @@ export class SilaBillingApp {
       }
       case 'open-finance-entry': {
         if (this.isCompanySuspended()) break;
+        if (this.blockActionForExpiredTrial()) break;
         if (!this.hasPerm('expenses_manage') && !this.hasPerm('finance_view')) break;
         const kind =
           value === 'RECEITA_EXTRAORDINARIA' ? 'RECEITA_EXTRAORDINARIA' : 'DESPESA_OPERACIONAL';
@@ -10183,6 +10355,7 @@ export class SilaBillingApp {
       }
       case 'open-quick-onboarding-wizard': {
         const hasCompany = !this.requiresCompanyOnboarding && Boolean(this.activeCompany.id);
+        if (hasCompany && this.blockActionForExpiredTrial()) return;
         this.showContextualHelpModal = false;
         stopVoiceGuidance();
         this.isSpeakingVoice = false;
@@ -10205,6 +10378,7 @@ export class SilaBillingApp {
       }
       case 'open-bulk-import-products': {
         if (!this.canManageCatalog()) return;
+        if (this.blockActionForExpiredTrial()) return;
         this.quickOnboardingMode = 'IMPORT_PRODUCTS';
         this.quickProductImportError = null;
         this.quickProductImportNotice = null;
@@ -10218,6 +10392,7 @@ export class SilaBillingApp {
       }
       case 'open-bulk-import-customers': {
         if (!this.hasPerm('customers_create') && !this.hasPerm('customers_manage')) return;
+        if (this.blockActionForExpiredTrial()) return;
         this.quickOnboardingMode = 'IMPORT_CUSTOMERS';
         this.quickCustomerImportError = null;
         this.quickCustomerImportNotice = null;
@@ -10524,6 +10699,13 @@ export class SilaBillingApp {
 
   private async commitStagedProductImport(): Promise<void> {
     if (!this.quickProductBatch || this.isCommittingProductImport || !this.canManageCatalog()) return;
+    if (
+      this.blockActionForExpiredTrial((msg) => {
+        this.quickProductImportError = msg;
+      })
+    ) {
+      return;
+    }
     this.isCommittingProductImport = true;
     this.quickProductImportError = null;
     this.render();
@@ -10629,6 +10811,13 @@ export class SilaBillingApp {
       !this.quickCustomerBatch ||
       this.isCommittingCustomerImport ||
       (!this.hasPerm('customers_create') && !this.hasPerm('customers_manage'))
+    ) {
+      return;
+    }
+    if (
+      this.blockActionForExpiredTrial((msg) => {
+        this.quickCustomerImportError = msg;
+      })
     ) {
       return;
     }
@@ -12870,6 +13059,7 @@ export class SilaBillingApp {
       }
 
       // Modo Criação de Novo Artigo
+      if (this.blockActionForExpiredTrial((msg) => { this.quickProductError = msg; })) return;
       const newProd: Product = {
         id: generateUniqueEntityId('prod', this.terminalDeviceId),
         companyId: this.activeCompany.id,
@@ -12936,6 +13126,9 @@ export class SilaBillingApp {
         ? this.customers.find((c) => c.id === this.editingCustomer!.id) || null
         : null;
       const isEditingExisting = Boolean(existingMatch);
+      if (!isEditingExisting && this.blockActionForExpiredTrial((msg) => { this.quickCustomerError = msg; })) {
+        return;
+      }
       if (isEditingExisting && !this.canEditExistingCustomers()) {
         this.quickCustomerError = 'O seu perfil actual não permite editar clientes existentes.';
         this.render();
@@ -13050,6 +13243,13 @@ export class SilaBillingApp {
       this.render();
 
       try {
+        const companyGate = this.canCreateAdditionalCompanyOnTerminal();
+        if (!companyGate.allowed) {
+          throw new Error(
+            companyGate.reason ||
+              'Apenas a 1.ª empresa local funciona sem conta Google. Continue com Google para cadastrar nova empresa.'
+          );
+        }
         const legalName = String(fd.get('legalName') || '').trim();
         const shortName = String(fd.get('shortName') || '').trim();
         const nif = String(fd.get('nif') || '').trim();
@@ -13097,6 +13297,7 @@ export class SilaBillingApp {
           ownerUid: this.user?.uid,
           ownerEmail: this.user?.email || undefined,
           ownerDisplayName: this.user?.displayName || undefined,
+          hasVerifiedGoogleAuth: hasVerifiedGoogleSession(this.user),
         });
 
         if (this.user && this.isOnline) {
@@ -13114,7 +13315,8 @@ export class SilaBillingApp {
           }
 
           try {
-            await ensureCompanyRegisteredCloud(createdCompany, true);
+            const regConfirm = await confirmOfficialCompanyRegistrationCloud(createdCompany);
+            const verifiedGoogle = hasVerifiedGoogleSession(this.user);
             const syncedComp: CompanyRecord = {
               ...createdCompany,
               ownerUid: createdCompany.ownerUid || this.user.uid,
@@ -13122,8 +13324,22 @@ export class SilaBillingApp {
               syncState: 'synced',
               synced: true,
               syncError: undefined,
+              ...(verifiedGoogle
+                ? {
+                    cloudRegistrationConfirmedAtIso: regConfirm.confirmedAtIso,
+                    cloudRegistrationConfirmedUid: this.user.uid,
+                  }
+                : {}),
             };
             await localDb.saveCompany(syncedComp);
+            if (verifiedGoogle) {
+              this.terminalAnonTrial = await localDb.markTerminalAnonTrialRegistered({
+                uid: this.user.uid,
+                email: this.user.email || regConfirm.ownerEmail || undefined,
+                companyId: createdCompany.id,
+                confirmedAtIso: regConfirm.confirmedAtIso,
+              });
+            }
             this.syncMessage = null;
           } catch (cloudErr) {
             const errMsg =
@@ -13175,6 +13391,13 @@ export class SilaBillingApp {
       this.render();
 
       try {
+        const companyGate = this.canCreateAdditionalCompanyOnTerminal();
+        if (!companyGate.allowed) {
+          throw new Error(
+            companyGate.reason ||
+              'Apenas a 1.ª empresa local funciona sem conta Google. Continue com Google para cadastrar nova empresa.'
+          );
+        }
         const legalName = String(fd.get('legalName') || '').trim();
         const shortName = String(fd.get('shortName') || '').trim();
         const nif = String(fd.get('nif') || '').trim();
@@ -13221,6 +13444,7 @@ export class SilaBillingApp {
           ownerUid: this.user?.uid,
           ownerEmail: this.user?.email || undefined,
           ownerDisplayName: this.user?.displayName || undefined,
+          hasVerifiedGoogleAuth: hasVerifiedGoogleSession(this.user),
         });
 
         if (this.user && this.isOnline) {
@@ -13238,7 +13462,8 @@ export class SilaBillingApp {
           }
 
           try {
-            await ensureCompanyRegisteredCloud(createdCompany, true);
+            const regConfirm = await confirmOfficialCompanyRegistrationCloud(createdCompany);
+            const verifiedGoogle = hasVerifiedGoogleSession(this.user);
             const syncedComp: CompanyRecord = {
               ...createdCompany,
               ownerUid: createdCompany.ownerUid || this.user.uid,
@@ -13246,8 +13471,22 @@ export class SilaBillingApp {
               syncState: 'synced',
               synced: true,
               syncError: undefined,
+              ...(verifiedGoogle
+                ? {
+                    cloudRegistrationConfirmedAtIso: regConfirm.confirmedAtIso,
+                    cloudRegistrationConfirmedUid: this.user.uid,
+                  }
+                : {}),
             };
             await localDb.saveCompany(syncedComp);
+            if (verifiedGoogle) {
+              this.terminalAnonTrial = await localDb.markTerminalAnonTrialRegistered({
+                uid: this.user.uid,
+                email: this.user.email || regConfirm.ownerEmail || undefined,
+                companyId: createdCompany.id,
+                confirmedAtIso: regConfirm.confirmedAtIso,
+              });
+            }
           } catch (cloudErr) {
             const errMsg =
               cloudErr instanceof Error ? cloudErr.message : 'Falha ao registar empresa na Cloud.';
@@ -13354,6 +13593,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'cancel-invoice-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.cancelInvoiceError = msg; })) return;
       if (!this.canCancelInvoices() && !this.supervisorAuthorizedBy) {
         this.cancelInvoiceError = 'O seu perfil atual não tem permissão para anular faturas. Requer autorização de Supervisor.';
         this.render();
@@ -13445,6 +13685,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'settle-debt-form' && this.settlingInvoiceId) {
+      if (this.blockActionForExpiredTrial((msg) => { this.settleError = msg; })) return;
       if (this.isCompanySuspended()) return;
       this.settleError = null;
       const inv = this.invoices.find((i) => i.id === this.settlingInvoiceId);
@@ -13570,6 +13811,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'settle-customer-debt-form' && this.settlingCustomerAccountId) {
+      if (this.blockActionForExpiredTrial((msg) => { this.settleError = msg; })) return;
       if (this.isCompanySuspended()) return;
       this.settleError = null;
       const custId = this.settlingCustomerAccountId;
@@ -13744,6 +13986,14 @@ export class SilaBillingApp {
 
     if (formName === 'open-cash-session-form' || formName === 'pos-quick-open-cash-form') {
       const isQuick = formName === 'pos-quick-open-cash-form';
+      if (
+        this.blockActionForExpiredTrial((msg) => {
+          if (isQuick) this.posQuickCashError = msg;
+          else this.cashOpenError = msg;
+        })
+      ) {
+        return;
+      }
       this.cashOpenError = null;
       this.posQuickCashError = null;
       const cashier = String(fd.get('cashier') ?? this.cashOpenDraft.cashier ?? '01').trim();
@@ -13789,6 +14039,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'cash-movement-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.cashMovementError = msg; })) return;
       this.cashMovementError = null;
       const movTypeRaw = String(fd.get('movementType') || this.activeCashActionPanel || '');
       if (
@@ -13849,6 +14100,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'pos-quick-movement-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.posQuickCashError = msg; })) return;
       this.posQuickCashError = null;
       const movTypeRaw = String(fd.get('movementType') || this.posQuickCashPanel || '');
       if (movTypeRaw !== 'REFORCO' && movTypeRaw !== 'SANGRIA') return;
@@ -13937,6 +14189,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'pos-quick-product-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.quickProductError = msg; })) return;
       if (!this.canManageCatalog()) {
         this.quickProductError = 'Sem permissão para cadastrar artigos no catálogo.';
         this.render();
@@ -14091,6 +14344,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'stock-movement-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.stockMovementError = msg; })) return;
       const productId = String(fd.get('productId') || this.stockMovementDraft.productId || '');
       const rawQty = String(fd.get('qtyInput') ?? this.stockMovementDraft.qtyInput ?? '');
       const rawUnitCost = String(
@@ -14129,6 +14383,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'inventory-reconcile-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.inventoryError = msg; })) return;
       const operator = String(
         fd.get('inventoryOperator') ?? this.inventoryOperator ?? ''
       ).trim();
@@ -14154,6 +14409,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'quick-stock-form' && this.quickStockProductId) {
+      if (this.blockActionForExpiredTrial((msg) => { this.productFormError = msg; })) return;
       if (!this.canManageCatalog()) return;
       const rawStock = String(fd.get('stockQty') ?? this.quickStockAdjustInput ?? '0');
       const res = await this.executeManualStockMovement({
@@ -14217,6 +14473,9 @@ export class SilaBillingApp {
 
       const memberId = String(fd.get('memberId') || '').trim();
       const existingMember = memberId ? this.members.find((m) => m.id === memberId) || null : null;
+      if (!existingMember && this.blockActionForExpiredTrial((msg) => { this.rbacFormError = msg; })) {
+        return;
+      }
       const displayName = String(fd.get('displayName') || '').trim().slice(0, 120);
       const email = String(fd.get('email') || '').trim().toLowerCase().slice(0, 160);
       const phone = String(fd.get('phone') || '').trim().slice(0, 32);
@@ -14484,6 +14743,9 @@ export class SilaBillingApp {
 
       const roleId = String(fd.get('roleId') || '').trim();
       const existingRole = roleId ? this.roles.find((r) => r.id === roleId) || null : null;
+      if (!existingRole && this.blockActionForExpiredTrial((msg) => { this.rbacFormError = msg; })) {
+        return;
+      }
       if (existingRole?.isSystem) {
         this.rbacFormError =
           'As funções padrão do sistema são fixas. Crie uma função personalizada derivada.';
@@ -14576,6 +14838,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'pos-quick-customer-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.quickCustomerError = msg; })) return;
       if (this.isCompanySuspended()) {
         this.quickCustomerError = 'A empresa encontra-se suspensa.';
         this.render();
@@ -14658,6 +14921,9 @@ export class SilaBillingApp {
     }
 
     if (formName === 'product-form' && this.editingProduct) {
+      if (this.isNewProduct && this.blockActionForExpiredTrial((msg) => { this.productFormError = msg; })) {
+        return;
+      }
       if (!this.canManageCatalog()) {
         this.productFormError =
           'O seu perfil atual está em modo de consulta e não permite alterar o catálogo.';
@@ -14950,6 +15216,9 @@ export class SilaBillingApp {
           ? this.customers.find((c) => c.id === this.editingCustomer!.id) || null
           : null;
       const isEditingExisting = Boolean(existingMatch);
+      if (!isEditingExisting && this.blockActionForExpiredTrial((msg) => { this.customerFormError = msg; })) {
+        return;
+      }
       if (isEditingExisting && !this.canEditExistingCustomers()) {
         this.customerFormError =
           'O seu perfil atual não tem permissão para editar clientes existentes.';
@@ -15055,6 +15324,9 @@ export class SilaBillingApp {
     }
 
     if (formName === 'supplier-form' && this.editingSupplier) {
+      if (this.isNewSupplier && this.blockActionForExpiredTrial((msg) => { this.supplierFormError = msg; })) {
+        return;
+      }
       if (!this.canManageCatalog()) return;
       const cleanName = String(fd.get('name') || this.editingSupplier.name || '').trim();
       if (cleanName.length < 2) {
@@ -15127,6 +15399,7 @@ export class SilaBillingApp {
     }
 
     if (formName === 'purchase-quick-supplier-form') {
+      if (this.blockActionForExpiredTrial((msg) => { this.purchaseQuickSupplierError = msg; })) return;
       if (!this.canManageCatalog()) return;
       const cleanName = String(fd.get('name') || this.purchaseQuickSupplierDraft.name || '').trim();
       if (cleanName.length < 2) {
@@ -15398,6 +15671,12 @@ export class SilaBillingApp {
             .toUpperCase() === 'PRODUCAO'
             ? 'PRODUCAO'
             : 'SIMULACAO';
+        if (requestedEnv === 'PRODUCAO' && !this.getAnonymousTrialEvaluation().isOfficiallyRegistered) {
+          this.agtSeriesErrorMessage =
+            'Para solicitar séries em Modo Produção (AGT), conclua primeiro o registo oficial da empresa com Google.';
+          this.render();
+          return;
+        }
         const requestedEstId = String(fd.get('establishmentId') || '').trim();
         const resolvedEst = requestedEstId
           ? (activeProfile.establishments || []).find((e) => e.id === requestedEstId) ||
@@ -15465,6 +15744,15 @@ export class SilaBillingApp {
 
   private async persistSettings(nextSettings: AppSettings): Promise<void> {
     this.settingsErrorMessage = null;
+    const wantsProduction =
+      nextSettings.company.agtEnvironment === 'PRODUCAO' ||
+      nextSettings.agtEnvironment === 'PRODUCAO';
+    if (wantsProduction && !this.getAnonymousTrialEvaluation().isOfficiallyRegistered) {
+      this.settingsErrorMessage =
+        'Para activar o Modo Produção (AGT), conclua primeiro o registo oficial da empresa com Google.';
+      this.render();
+      return;
+    }
     try {
       const updatedCompany = await localDb.saveSettings(nextSettings, this.activeCompany.id);
       this.activeCompany = updatedCompany;
@@ -15611,6 +15899,7 @@ export class SilaBillingApp {
 
   private async emitCurrentInvoice(autoPrint: boolean): Promise<boolean> {
     if (this.cart.length === 0 || this.isEmitting || this.isCompanySuspended()) return false;
+    if (this.blockActionForExpiredTrial((msg) => this.showScannerFeedback(msg, true))) return false;
 
     const previewDraft = this.buildLivePreviewInvoice();
     const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
@@ -15866,6 +16155,10 @@ export class SilaBillingApp {
         };
 
         await localDb.saveInvoice(invoice, this.activeCompany.id);
+        this.terminalAnonTrial = await localDb.incrementTerminalAnonTrialDocument(
+          this.activeCompany.id,
+          now
+        );
         const committedRec: CommittedCheckoutOpRecord = {
           operationId: opId,
           invoiceId: invoice.id,
@@ -16015,6 +16308,17 @@ export class SilaBillingApp {
           );
           if (!localExisting) {
             await localDb.saveCompany(cloudComp);
+            if (
+              cloudComp.cloudRegistrationConfirmedAtIso &&
+              cloudComp.cloudRegistrationConfirmedUid
+            ) {
+              this.terminalAnonTrial = await localDb.markTerminalAnonTrialRegistered({
+                uid: cloudComp.cloudRegistrationConfirmedUid,
+                email: cloudComp.ownerEmail || this.user.email || undefined,
+                companyId: cloudComp.id,
+                confirmedAtIso: cloudComp.cloudRegistrationConfirmedAtIso,
+              });
+            }
           } else {
             const mergedComp: CompanyRecord = {
               ...localExisting,
@@ -16025,8 +16329,25 @@ export class SilaBillingApp {
               ownerEmail: cloudComp.ownerEmail,
               syncState: 'synced',
               synced: true,
+              ...(cloudComp.cloudRegistrationConfirmedAtIso
+                ? { cloudRegistrationConfirmedAtIso: cloudComp.cloudRegistrationConfirmedAtIso }
+                : {}),
+              ...(cloudComp.cloudRegistrationConfirmedUid
+                ? { cloudRegistrationConfirmedUid: cloudComp.cloudRegistrationConfirmedUid }
+                : {}),
             };
             await localDb.saveCompany(mergedComp);
+            if (
+              cloudComp.cloudRegistrationConfirmedAtIso &&
+              cloudComp.cloudRegistrationConfirmedUid
+            ) {
+              this.terminalAnonTrial = await localDb.markTerminalAnonTrialRegistered({
+                uid: cloudComp.cloudRegistrationConfirmedUid,
+                email: cloudComp.ownerEmail || this.user.email || undefined,
+                companyId: mergedComp.id,
+                confirmedAtIso: cloudComp.cloudRegistrationConfirmedAtIso,
+              });
+            }
             if (this.activeCompany.id === mergedComp.id) {
               this.activeCompany = mergedComp;
             }
@@ -16074,11 +16395,16 @@ export class SilaBillingApp {
         const companySyncErrors: string[] = [];
         for (const localComp of companiesToEnsure.values()) {
           try {
-            await ensureCompanyRegisteredCloud(localComp, !localComp.synced);
+            const regConfirm = await confirmOfficialCompanyRegistrationCloud(localComp);
             const canClaimCompanyOwnership =
               localComp.id !== JAIMONA_COMPANY_ID || isJaimonaOwnerEmail(this.user.email);
+            const verifiedGoogle = hasVerifiedGoogleSession(this.user);
+            const needsRegistrationStamp =
+              verifiedGoogle &&
+              (localComp.cloudRegistrationConfirmedUid !== this.user.uid ||
+                !localComp.cloudRegistrationConfirmedAtIso);
             if (
-              (!localComp.synced || !localComp.ownerUid || localComp.syncError) &&
+              (!localComp.synced || !localComp.ownerUid || localComp.syncError || needsRegistrationStamp) &&
               canClaimCompanyOwnership
             ) {
               const markedComp: CompanyRecord = {
@@ -16091,8 +16417,22 @@ export class SilaBillingApp {
                 syncState: 'synced',
                 synced: true,
                 syncError: undefined,
+                ...(verifiedGoogle
+                  ? {
+                      cloudRegistrationConfirmedAtIso: regConfirm.confirmedAtIso,
+                      cloudRegistrationConfirmedUid: this.user.uid,
+                    }
+                  : {}),
               };
               await localDb.saveCompany(markedComp);
+              if (verifiedGoogle) {
+                this.terminalAnonTrial = await localDb.markTerminalAnonTrialRegistered({
+                  uid: this.user.uid,
+                  email: this.user.email || regConfirm.ownerEmail || undefined,
+                  companyId: localComp.id,
+                  confirmedAtIso: regConfirm.confirmedAtIso,
+                });
+              }
               this.companies = this.companies.map((c) => (c.id === markedComp.id ? markedComp : c));
               if (this.activeCompany.id === markedComp.id) {
                 this.activeCompany = markedComp;
@@ -16130,6 +16470,7 @@ export class SilaBillingApp {
           this.members = refreshedLocal.members;
           this.roles = refreshedLocal.roles;
           this.securityAuditLogs = refreshedLocal.securityAuditLogs;
+          this.terminalAnonTrial = refreshedLocal.terminalAnonTrial ?? this.terminalAnonTrial;
           this.lastSyncedIso = new Date().toISOString();
           await this.refreshBackendHealth();
 
@@ -16625,7 +16966,7 @@ export class SilaBillingApp {
             preMergeLocal.settings.synced !== false &&
             !blockedEntityKeys.has(computeBaselineKey('settings', 'general'))
           ) {
-            await localDb.saveSettings(cloudData.settings, targetCompId).catch(() => null);
+            await localDb.saveSettings(cloudData.settings, targetCompId, { isCloudSync: true }).catch(() => null);
           }
           for (const cr of cloudData.roles || []) {
             await localDb.saveRole({ ...cr, companyId: targetCompId }).catch(() => null);
@@ -16674,6 +17015,7 @@ export class SilaBillingApp {
         this.settings = refreshed.settings;
         this.activeCompany = refreshed.activeCompany;
         this.companies = refreshed.companies;
+        this.terminalAnonTrial = refreshed.terminalAnonTrial ?? this.terminalAnonTrial;
         this.requiresCompanyOnboarding = Boolean(
           refreshed.requiresCompanyOnboarding || !refreshed.activeCompany.id
         );
@@ -17013,6 +17355,8 @@ export class SilaBillingApp {
           requireProductionSeriesCheck: true,
         })
       : null;
+    const trialEval = !isUnassigned ? this.getAnonymousTrialEvaluation() : null;
+    const companyCreateGate = this.canCreateAdditionalCompanyOnTerminal();
 
     this.root.innerHTML = `
       ${
@@ -17155,6 +17499,8 @@ export class SilaBillingApp {
                   firstSaleGuideDismissed: this.firstSaleGuideDismissed,
                   voiceSupported: detectVoiceGuidanceCapability().supported,
                   isSpeakingVoice: this.isSpeakingVoice,
+                  trialEvaluation: trialEval,
+                  requiresGoogleSignInForNewCompany: companyCreateGate.requiresGoogleSignIn,
                 })}
               </div>`
           : `<div class="no-print md:hidden bg-blue-900 text-white px-3 py-2 text-xs flex justify-between items-center z-50">
@@ -17345,6 +17691,20 @@ export class SilaBillingApp {
                   </div>`
                 : ''
             }
+            <div class="relative z-10 shrink-0">
+              ${
+                !this.isBooting && !isUnassigned
+                  ? renderAnonymousTrialBanner({
+                      evaluation: trialEval,
+                      isOnline: this.isOnline,
+                      isSignedIn: Boolean(this.user),
+                      isSyncing: this.isSyncing,
+                      syncMessage: this.syncMessage,
+                      darkTheme: false,
+                    })
+                  : ''
+              }
+            </div>
             <div class="relative z-10 flex-1 overflow-hidden">
               ${this.isBooting ? this.renderBooting() : this.renderActiveWorkspace()}
             </div>
@@ -17370,6 +17730,8 @@ export class SilaBillingApp {
               errorMessage: this.newCompanyError,
               isSubmitting: this.isCreatingCompany,
               isSignedIn: Boolean(this.user),
+              requiresGoogleSignIn: companyCreateGate.requiresGoogleSignIn,
+              blockReason: companyCreateGate.reason,
             })
           : ''
       }
@@ -17504,7 +17866,9 @@ export class SilaBillingApp {
                 lastUndoableCustomerImport: this.undoableCustomerImport,
                 cashPrinterError: this.quickCashPrinterError,
                 cashPrinterNotice: this.quickCashPrinterNotice,
-                canCreateCompany: true,
+                canCreateCompany: companyCreateGate.allowed,
+                requiresGoogleSignInForNewCompany: companyCreateGate.requiresGoogleSignIn,
+                newCompanyBlockReason: companyCreateGate.reason,
                 canManageProducts: this.canManageCatalog(),
                 canImportCustomers: this.hasPerm('customers_create') || this.hasPerm('customers_manage'),
                 canManageSettings: this.canManageCompanySettings(),
@@ -17760,6 +18124,17 @@ export class SilaBillingApp {
   // ==================== 1, 2 & 3. ÁREA DE FATURAÇÃO UNIFICADA POS & A4 ====================
 
   private renderPosWorkspace(): string {
+    if (this.isTrialExpiredBlocked()) {
+      return `<div class="relative h-full overflow-hidden bg-slate-50">${renderAnonymousTrialBlockingPanel({
+        evaluation: this.getAnonymousTrialEvaluation(),
+        isOnline: this.isOnline,
+        isSignedIn: Boolean(this.user),
+        isSyncing: this.isSyncing,
+        syncMessage: this.syncMessage,
+        darkTheme: false,
+        isMobile: false,
+      })}</div>`;
+    }
     const activeProducts = this.products.filter((p) => p.active);
 
     // Contagem por categoria para os seletores compactos
@@ -19476,6 +19851,7 @@ export class SilaBillingApp {
       : null;
 
     const isEditingDirect = this.editingCustomer?.id === directCustId;
+    const isTrialExpired = this.isTrialExpiredBlocked();
 
     return `
       <div class="h-full flex flex-col bg-white overflow-hidden">
@@ -19541,7 +19917,7 @@ export class SilaBillingApp {
                 ? `<button
                     type="button"
                     data-action="open-bulk-import-customers"
-                    ${isSuspended ? 'disabled' : ''}
+                    ${isSuspended || isTrialExpired ? 'disabled' : ''}
                     class="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     ${ICONS.upload}
@@ -19552,7 +19928,7 @@ export class SilaBillingApp {
             <button
               type="button"
               data-action="new-customer"
-              ${isSuspended ? 'disabled' : ''}
+              ${isSuspended || isTrialExpired ? 'disabled' : ''}
               class="h-10 px-3.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               ${ICONS.plus}
@@ -20995,6 +21371,7 @@ export class SilaBillingApp {
   private renderProductsWorkspace(): string {
     const canManageCat = this.canManageCatalog();
     const isSuspended = this.isCompanySuspended();
+    const isTrialExpired = this.isTrialExpiredBlocked();
     const canSeeCost = this.canViewCostPrices();
     const canSeeMargins = this.canViewProfitsMargins();
 
@@ -21076,7 +21453,8 @@ export class SilaBillingApp {
               ? `<button
                   type="button"
                   data-action="open-bulk-import-products"
-                  class="h-8 px-3 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-xs font-semibold hover:bg-blue-100 flex items-center gap-1.5 whitespace-nowrap"
+                  ${isSuspended || isTrialExpired ? 'disabled' : ''}
+                  class="h-8 px-3 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-xs font-semibold hover:bg-blue-100 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
                 >
                   ${ICONS.upload}
                   <span>Importar Excel / CSV</span>
@@ -21085,7 +21463,8 @@ export class SilaBillingApp {
                   type="button"
                   data-action="open-stock-movement-panel"
                   data-value="ENTRADA_MERCADORIA"
-                  class="h-8 px-3 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+                  ${isSuspended || isTrialExpired ? 'disabled' : ''}
+                  class="h-8 px-3 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
                 >
                   ${ICONS.plus}
                   <span>Entrada / Movimento</span>
@@ -21093,7 +21472,8 @@ export class SilaBillingApp {
                 <button
                   type="button"
                   data-action="new-product"
-                  class="h-8 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                  ${isSuspended || isTrialExpired ? 'disabled' : ''}
+                  class="h-8 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
                 >
                   ${ICONS.plus}
                   <span>Novo Artigo</span>
@@ -22369,6 +22749,7 @@ export class SilaBillingApp {
   }
 
   private async submitCreditNoteForm(fd: FormData): Promise<void> {
+    if (this.blockActionForExpiredTrial((msg) => { this.creditNoteError = msg; })) return;
     if (this.isCompanySuspended() || !this.creditNoteOriginId) return;
     const originInv = this.invoices.find((i) => i.id === this.creditNoteOriginId);
     if (!originInv || originInv.status === 'cancelled' || originInv.docType !== 'FR') {
@@ -22621,6 +23002,10 @@ export class SilaBillingApp {
       };
 
       await localDb.saveInvoice(ncInvoice, this.activeCompany.id);
+      this.terminalAnonTrial = await localDb.incrementTerminalAnonTrialDocument(
+        this.activeCompany.id,
+        now
+      );
       await this.enqueueSyncMutation('invoice', ncInvoice.id, 'upsert', ncInvoice.number);
       if (reservedNcSeries) {
         await this.enqueueSyncMutation(
@@ -24234,6 +24619,17 @@ export class SilaBillingApp {
   }
 
   private renderCashWorkspace(): string {
+    if (this.isTrialExpiredBlocked()) {
+      return `<div class="relative h-full overflow-hidden bg-slate-50">${renderAnonymousTrialBlockingPanel({
+        evaluation: this.getAnonymousTrialEvaluation(),
+        isOnline: this.isOnline,
+        isSignedIn: Boolean(this.user),
+        isSyncing: this.isSyncing,
+        syncMessage: this.syncMessage,
+        darkTheme: false,
+        isMobile: false,
+      })}</div>`;
+    }
     const isSuspended = this.isCompanySuspended();
     const canAllShifts = this.hasPerm('cash_all_shifts');
     const unlockedMember = this.getUnlockedMember();
@@ -25971,6 +26367,7 @@ export class SilaBillingApp {
   }
 
   private async submitNewPurchase(fd: FormData): Promise<void> {
+    if (this.blockActionForExpiredTrial((msg) => { this.purchaseFormError = msg; })) return;
     if (!this.canManageCatalog() || !this.activeCompany.id) return;
     this.purchaseFormError = null;
 
@@ -26519,6 +26916,17 @@ export class SilaBillingApp {
   }
 
   private renderPurchasesWorkspace(): string {
+    if (this.isTrialExpiredBlocked()) {
+      return `<div class="relative h-full overflow-hidden bg-slate-50">${renderAnonymousTrialBlockingPanel({
+        evaluation: this.getAnonymousTrialEvaluation(),
+        isOnline: this.isOnline,
+        isSignedIn: Boolean(this.user),
+        isSyncing: this.isSyncing,
+        syncMessage: this.syncMessage,
+        darkTheme: false,
+        isMobile: false,
+      })}</div>`;
+    }
     const canManage = this.canManageCatalog();
     const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -28158,6 +28566,7 @@ export class SilaBillingApp {
   }
 
   private async submitFinanceEntry(fd: FormData): Promise<void> {
+    if (this.blockActionForExpiredTrial((msg) => { this.financeEntryError = msg; })) return;
     if (this.isCompanySuspended() || !this.activeCompany.id || !this.financeEntryPanel) return;
     this.financeEntryError = null;
 
@@ -29699,6 +30108,17 @@ export class SilaBillingApp {
   }
 
   private renderFinanceWorkspace(): string {
+    if (this.isTrialExpiredBlocked()) {
+      return `<div class="relative h-full overflow-hidden bg-slate-50">${renderAnonymousTrialBlockingPanel({
+        evaluation: this.getAnonymousTrialEvaluation(),
+        isOnline: this.isOnline,
+        isSignedIn: Boolean(this.user),
+        isSyncing: this.isSyncing,
+        syncMessage: this.syncMessage,
+        darkTheme: false,
+        isMobile: false,
+      })}</div>`;
+    }
     const snap = this.computeFinancialSnapshot();
     const openCashSession = this.getActiveOpenCashSession();
     const canManageCat = this.canManageCatalog();

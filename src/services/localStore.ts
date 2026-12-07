@@ -27,6 +27,17 @@ import {
   type ProductPhotoMimeType,
 } from '../core/productPhoto';
 import {
+  ANON_TRIAL_LOCALSTORAGE_KEY,
+  ANON_TRIAL_META_KEY,
+  AnonymousTerminalTrialRecord,
+  canStartAdditionalCompanyOnTerminal,
+  maxIsoTimestamp,
+  mergeTerminalTrialRecords,
+  minIsoTimestamp,
+  readTerminalTrialFromLocalStorage,
+  writeTerminalTrialToLocalStorage,
+} from '../core/anonymousTrial';
+import {
   AgtOperationEnvironment,
   AngolaLegalNature,
   AngolaTaxRegime,
@@ -137,6 +148,7 @@ export interface CompanyWorkspaceBundle {
   posDraft: PosWorkspaceDraft | null;
   hasPreMigrationBackup: boolean;
   requiresCompanyOnboarding?: boolean;
+  terminalAnonTrial?: AnonymousTerminalTrialRecord | null;
 }
 
 export interface LocalProductPhotoRecord {
@@ -194,6 +206,7 @@ export interface RegisterCompanyInput {
   ownerUid?: string;
   ownerEmail?: string;
   ownerDisplayName?: string;
+  hasVerifiedGoogleAuth?: boolean;
   copyStarterCatalog?: boolean;
   termsAccepted?: boolean;
 }
@@ -1380,6 +1393,106 @@ async function ensureMulticompanyInitialized(viewer?: WorkspaceViewerIdentity | 
   });
 }
 
+async function persistTerminalAnonTrialRecord(
+  record: AnonymousTerminalTrialRecord
+): Promise<AnonymousTerminalTrialRecord> {
+  await putInStore('meta', { key: ANON_TRIAL_META_KEY, value: record });
+  writeTerminalTrialToLocalStorage(record);
+  return record;
+}
+
+async function loadMergedTerminalAnonTrial(
+  nowIso = new Date().toISOString()
+): Promise<AnonymousTerminalTrialRecord | null> {
+  const idbMeta = await getFromStore<{ key: string; value: AnonymousTerminalTrialRecord }>(
+    'meta',
+    ANON_TRIAL_META_KEY
+  ).catch(() => undefined);
+  const lsRecord = readTerminalTrialFromLocalStorage();
+  const merged = mergeTerminalTrialRecords(idbMeta?.value, lsRecord, nowIso);
+  if (!merged) return null;
+
+  const needsIdbSync =
+    !idbMeta?.value ||
+    idbMeta.value.maxObservedIso !== merged.maxObservedIso ||
+    idbMeta.value.anonDocumentsCount !== merged.anonDocumentsCount ||
+    idbMeta.value.anonTrialStartedAtIso !== merged.anonTrialStartedAtIso ||
+    idbMeta.value.registeredAtIso !== merged.registeredAtIso;
+  const needsLsSync =
+    !lsRecord ||
+    lsRecord.maxObservedIso !== merged.maxObservedIso ||
+    lsRecord.anonDocumentsCount !== merged.anonDocumentsCount ||
+    lsRecord.anonTrialStartedAtIso !== merged.anonTrialStartedAtIso ||
+    lsRecord.registeredAtIso !== merged.registeredAtIso;
+
+  if (needsIdbSync) {
+    await putInStore('meta', { key: ANON_TRIAL_META_KEY, value: merged }).catch(() => null);
+  }
+  if (needsLsSync) {
+    writeTerminalTrialToLocalStorage(merged);
+  }
+  return merged;
+}
+
+async function ensureTerminalAnonTrialForCompany(
+  company: CompanyRecord,
+  fallbackInvoiceCount: number,
+  nowIso = new Date().toISOString()
+): Promise<AnonymousTerminalTrialRecord | null> {
+  if (!company?.id || company.id === UNASSIGNED_TENANT_RECORD.id) {
+    return loadMergedTerminalAnonTrial(nowIso);
+  }
+
+  const existing = await loadMergedTerminalAnonTrial(nowIso);
+  const safeCompanyCount = Math.max(0, Math.floor(fallbackInvoiceCount));
+  const companyMaxObserved = maxIsoTimestamp(
+    nowIso,
+    company.maxObservedIso,
+    company.createdAtIso
+  );
+
+  if (!existing) {
+    const initial: AnonymousTerminalTrialRecord = {
+      anonTrialStartedAtIso: minIsoTimestamp(company.createdAtIso, nowIso) || nowIso,
+      anonDocumentsCount: safeCompanyCount,
+      anonTrialCompanyId: company.id,
+      maxObservedIso: companyMaxObserved,
+      ...(company.cloudRegistrationConfirmedAtIso && company.ownerUid
+        ? {
+            registeredUid: company.ownerUid,
+            ...(company.ownerEmail ? { registeredEmail: company.ownerEmail } : {}),
+            registeredCompanyId: company.id,
+            registeredAtIso: company.cloudRegistrationConfirmedAtIso,
+          }
+        : {}),
+      updatedAtIso: nowIso,
+    };
+    return persistTerminalAnonTrialRecord(initial);
+  }
+
+  const nextCount =
+    existing.anonTrialCompanyId === company.id
+      ? Math.max(existing.anonDocumentsCount, safeCompanyCount)
+      : existing.anonDocumentsCount;
+  const nextMaxObserved = maxIsoTimestamp(existing.maxObservedIso, companyMaxObserved);
+  const nextCompanyId = existing.anonTrialCompanyId || company.id;
+
+  if (
+    nextCount !== existing.anonDocumentsCount ||
+    nextMaxObserved !== existing.maxObservedIso ||
+    nextCompanyId !== existing.anonTrialCompanyId
+  ) {
+    return persistTerminalAnonTrialRecord({
+      ...existing,
+      anonTrialCompanyId: nextCompanyId,
+      anonDocumentsCount: nextCount,
+      maxObservedIso: nextMaxObserved,
+      updatedAtIso: nowIso,
+    });
+  }
+  return existing;
+}
+
 export async function loadCompanyWorkspace(
   companyId: string,
   viewer?: WorkspaceViewerIdentity | null
@@ -1427,6 +1540,7 @@ export async function loadCompanyWorkspace(
   // devolve workspace neutro de onboarding sem carregar nem expor dados da JAIMONA!
   if (accessibleCompanies.length === 0) {
     await putInStore('meta', { key: 'active_company_id', value: '' });
+    const terminalAnonTrial = await loadMergedTerminalAnonTrial();
     return {
       activeCompany: UNASSIGNED_TENANT_RECORD,
       companies: [],
@@ -1445,6 +1559,7 @@ export async function loadCompanyWorkspace(
       posDraft: null,
       hasPreMigrationBackup: Boolean(backupMeta?.value),
       requiresCompanyOnboarding: true,
+      terminalAnonTrial,
     };
   }
 
@@ -1657,6 +1772,11 @@ export async function loadCompanyWorkspace(
       baseSettings.agtEnvironment || activeCompanyNormalized.profile.agtEnvironment || 'SIMULACAO',
   };
 
+  const terminalAnonTrial = await ensureTerminalAnonTrialForCompany(
+    activeCompanyNormalized,
+    invoices.length
+  );
+
   return {
     activeCompany,
     companies: sortedForSwitcher,
@@ -1675,6 +1795,7 @@ export async function loadCompanyWorkspace(
     posDraft: draftMeta?.value || null,
     hasPreMigrationBackup: Boolean(backupMeta?.value),
     requiresCompanyOnboarding: false,
+    terminalAnonTrial,
   };
 }
 
@@ -1803,6 +1924,36 @@ export async function registerNewCompanyLocal(
     uid: input.ownerUid,
     email: input.ownerEmail,
   });
+
+  const [existingCompaniesList, existingTerminalTrial] = await Promise.all([
+    getAllFromStore<CompanyRecord>('companies'),
+    loadMergedTerminalAnonTrial(),
+  ]);
+  const hasVerifiedGoogle = Boolean(
+    input.ownerUid && input.hasVerifiedGoogleAuth !== false
+  );
+  const terminalAllowance = canStartAdditionalCompanyOnTerminal({
+    existingCompaniesCount: existingCompaniesList.length,
+    trial: existingTerminalTrial,
+    authUser: hasVerifiedGoogle
+      ? {
+          uid: input.ownerUid,
+          email: input.ownerEmail || 'verified@google.local',
+          emailVerified: true,
+        }
+      : null,
+  });
+  if (!terminalAllowance.allowed) {
+    throw new Error(
+      terminalAllowance.reason ||
+        'Para criar uma segunda empresa neste terminal, inicie sessão com a sua conta Google.'
+    );
+  }
+  if (input.agtEnvironment === 'PRODUCAO' && !hasVerifiedGoogle) {
+    throw new Error(
+      'Para activar o Modo Produção (AGT), inicie sessão e registe a empresa com uma conta Google.'
+    );
+  }
 
   const nifCheck = validateCompanyNif(input.nif);
   if (!nifCheck.valid) {
@@ -1975,6 +2126,22 @@ export async function registerNewCompanyLocal(
     }
   }
 
+  if (!existingTerminalTrial || !existingTerminalTrial.anonTrialCompanyId) {
+    await persistTerminalAnonTrialRecord({
+      anonTrialStartedAtIso: now,
+      anonDocumentsCount: 0,
+      anonTrialCompanyId: companyId,
+      maxObservedIso: now,
+      updatedAtIso: now,
+    });
+  } else {
+    await persistTerminalAnonTrialRecord({
+      ...existingTerminalTrial,
+      maxObservedIso: maxIsoTimestamp(existingTerminalTrial.maxObservedIso, now),
+      updatedAtIso: now,
+    });
+  }
+
   return newCompany;
 }
 
@@ -1987,7 +2154,8 @@ export async function registerNewCompanyLocal(
  */
 export async function saveCompanySettingsScoped(
   companyId: string,
-  settings: AppSettings
+  settings: AppSettings,
+  options?: { isCloudSync?: boolean }
 ): Promise<CompanyRecord> {
   if (!companyId) {
     throw new Error('Selecione ou cadastre uma empresa antes de gravar as configurações.');
@@ -2042,6 +2210,15 @@ export async function saveCompanySettingsScoped(
   });
 
   if (targetEnvironment === 'PRODUCAO') {
+    if (
+      !options?.isCloudSync &&
+      existingCompany.id !== JAIMONA_COMPANY_ID &&
+      !existingCompany.cloudRegistrationConfirmedAtIso
+    ) {
+      throw new Error(
+        'O Modo Produção (AGT) exige conta Google autenticada e confirmação oficial de registo da empresa na Cloud.'
+      );
+    }
     const companySeries = seriesStorage.loadSeries(companyId);
     const completeness = evaluateCompanyMasterCompleteness(normalizedProfile, {
       series: companySeries,
@@ -2461,8 +2638,11 @@ export const localDb = {
       companyId: resolvedCompanyId,
     });
   },
-  saveSettings: (settings: AppSettings, companyId: string) =>
-    saveCompanySettingsScoped(companyId, settings),
+  saveSettings: (
+    settings: AppSettings,
+    companyId: string,
+    options?: { isCloudSync?: boolean }
+  ) => saveCompanySettingsScoped(companyId, settings, options),
   savePosDraft: (draft: PosWorkspaceDraft, companyId: string) => {
     const resolvedCompanyId = String(companyId || draft.companyId || '').trim();
     if (!resolvedCompanyId) return Promise.resolve();
@@ -2494,5 +2674,71 @@ export const localDb = {
       'backup_pre_multicompany_v1'
     );
     return m?.value || null;
+  },
+  getTerminalAnonTrial: (nowIso?: string) => loadMergedTerminalAnonTrial(nowIso),
+  touchTerminalAnonTrialNow: async (
+    candidateIso = new Date().toISOString()
+  ): Promise<AnonymousTerminalTrialRecord | null> => {
+    const current = await loadMergedTerminalAnonTrial(candidateIso);
+    if (!current) return null;
+    const nextMax = maxIsoTimestamp(current.maxObservedIso, candidateIso);
+    if (nextMax === current.maxObservedIso) return current;
+    return persistTerminalAnonTrialRecord({
+      ...current,
+      maxObservedIso: nextMax,
+      updatedAtIso: nextMax,
+    });
+  },
+  incrementTerminalAnonTrialDocument: async (
+    companyId: string,
+    emittedAtIso = new Date().toISOString()
+  ): Promise<AnonymousTerminalTrialRecord> => {
+    const current = await loadMergedTerminalAnonTrial(emittedAtIso);
+    const nextMax = maxIsoTimestamp(current?.maxObservedIso, emittedAtIso);
+    const next: AnonymousTerminalTrialRecord = {
+      anonTrialStartedAtIso: current?.anonTrialStartedAtIso || emittedAtIso,
+      anonDocumentsCount: (current?.anonDocumentsCount ?? 0) + 1,
+      anonTrialCompanyId: current?.anonTrialCompanyId || companyId,
+      maxObservedIso: nextMax,
+      ...(current?.registeredUid ? { registeredUid: current.registeredUid } : {}),
+      ...(current?.registeredEmail ? { registeredEmail: current.registeredEmail } : {}),
+      ...(current?.registeredCompanyId
+        ? { registeredCompanyId: current.registeredCompanyId }
+        : {}),
+      ...(current?.registeredAtIso ? { registeredAtIso: current.registeredAtIso } : {}),
+      updatedAtIso: nextMax,
+    };
+    return persistTerminalAnonTrialRecord(next);
+  },
+  markTerminalAnonTrialRegistered: async (params: {
+    uid: string;
+    email?: string;
+    companyId: string;
+    confirmedAtIso: string;
+  }): Promise<AnonymousTerminalTrialRecord> => {
+    const current = await loadMergedTerminalAnonTrial(params.confirmedAtIso);
+    const nextMax = maxIsoTimestamp(current?.maxObservedIso, params.confirmedAtIso);
+    const next: AnonymousTerminalTrialRecord = {
+      anonTrialStartedAtIso: current?.anonTrialStartedAtIso || params.confirmedAtIso,
+      anonDocumentsCount: current?.anonDocumentsCount ?? 0,
+      anonTrialCompanyId: current?.anonTrialCompanyId || params.companyId,
+      maxObservedIso: nextMax,
+      registeredUid: params.uid,
+      ...(params.email ? { registeredEmail: params.email } : {}),
+      registeredCompanyId: params.companyId,
+      registeredAtIso: params.confirmedAtIso,
+      updatedAtIso: nextMax,
+    };
+    return persistTerminalAnonTrialRecord(next);
+  },
+  resetTerminalAnonTrialForTests: async (): Promise<void> => {
+    await deleteFromStore('meta', ANON_TRIAL_META_KEY).catch(() => null);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(ANON_TRIAL_LOCALSTORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
   },
 };

@@ -47,6 +47,11 @@ import { renderCustomerMasterForm } from './customerForm';
 import { renderFirstUseGuidanceStrip } from './contextualHelpView';
 import { renderMobileFinancialIntelligenceSection } from './financialIntelligenceView';
 import { ICONS } from './icons';
+import { type AnonymousTrialEvaluation } from '../../src/core/anonymousTrial';
+import {
+  renderAnonymousTrialBanner,
+  renderAnonymousTrialBlockingPanel,
+} from './multicompanyModals';
 
 export type MobileTab = 'HOME' | 'SALE' | 'DOCS' | 'CUSTOMERS' | 'MORE' | 'PRODUCTS';
 export type MobileCheckoutStep = 'CART' | 'PAYMENT' | 'SUCCESS';
@@ -148,6 +153,8 @@ export interface MobileOperationalProps {
   firstSaleGuideDismissed?: boolean;
   voiceSupported?: boolean;
   isSpeakingVoice?: boolean;
+  trialEvaluation?: AnonymousTrialEvaluation | null;
+  requiresGoogleSignInForNewCompany?: boolean;
 }
 
 function escapeHtml(raw: string): string {
@@ -191,6 +198,14 @@ export function renderMobileOperationalView(props: MobileOperationalProps): stri
   return `
     <div class="relative h-dvh w-screen flex flex-col sila-bg-grid-dark text-slate-100 overflow-hidden select-none">
       ${renderGeometricWatermarkLayer('dark', 'corner')}
+      ${renderAnonymousTrialBanner({
+        evaluation: props.trialEvaluation,
+        isOnline: props.isOnline,
+        isSignedIn: Boolean(props.user),
+        isSyncing: Boolean(props.isSyncing),
+        syncMessage: props.syncMessage,
+        darkTheme: true,
+      })}
       <!-- Conteúdo com scroll independente -->
       <div class="relative z-10 flex-1 overflow-y-auto overscroll-contain pb-20">
         ${mainContent}
@@ -582,8 +597,9 @@ function renderMobileProducts(props: MobileOperationalProps): string {
               ? `<button
                   type="button"
                   data-action="open-bulk-import-products"
+                  ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
                   title="Importar artigos em lote por Excel ou CSV"
-                  class="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 active:scale-95"
+                  class="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 active:scale-95 disabled:opacity-40"
                 >
                   ${ICONS.upload}
                   <span>Importar</span>
@@ -591,7 +607,8 @@ function renderMobileProducts(props: MobileOperationalProps): string {
                 <button
                   type="button"
                   data-action="mobile-open-quick-product"
-                  class="h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/30 active:scale-95"
+                  ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
+                  class="h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/30 active:scale-95 disabled:opacity-40"
                 >
                   ${ICONS.plus}
                   <span>Novo</span>
@@ -643,12 +660,14 @@ function renderMobileProducts(props: MobileOperationalProps): string {
                         <button
                           type="button"
                           data-action="mobile-open-quick-product"
-                          class="h-10 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                          ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
+                          class="h-10 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-40"
                         >+ Novo Artigo</button>
                         <button
                           type="button"
                           data-action="open-bulk-import-products"
-                          class="h-10 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                          ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
+                          class="h-10 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-40"
                         >Importar Excel / CSV</button>
                       </div>`
                     : query
@@ -829,6 +848,21 @@ function renderMobileActionFeedbackBanner(props: MobileOperationalProps): string
 }
 
 function renderMobileSaleWorkspace(props: MobileOperationalProps): string {
+  if (props.trialEvaluation?.isExpired) {
+    return `
+      <div class="relative min-h-[75dvh]">
+        ${renderAnonymousTrialBlockingPanel({
+          evaluation: props.trialEvaluation,
+          isOnline: props.isOnline,
+          isSignedIn: Boolean(props.user),
+          isSyncing: Boolean(props.isSyncing),
+          syncMessage: props.syncMessage,
+          darkTheme: true,
+          isMobile: true,
+        })}
+      </div>
+    `;
+  }
   const { mobileCheckoutStep } = props;
   if (mobileCheckoutStep === 'PAYMENT') {
     return `${renderMobileActionFeedbackBanner(props)}${renderMobilePaymentStep(props)}`;
@@ -1747,8 +1781,9 @@ function renderMobileCustomers(props: MobileOperationalProps): string {
               ? `<button
                   type="button"
                   data-action="open-bulk-import-customers"
+                  ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
                   title="Importar clientes por Excel ou CSV"
-                  class="h-10 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 active:scale-95"
+                  class="h-10 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 active:scale-95 disabled:opacity-40"
                 >
                   ${ICONS.upload}
                   <span>Importar</span>
@@ -1757,7 +1792,8 @@ function renderMobileCustomers(props: MobileOperationalProps): string {
                   type="button"
                   data-action="mobile-open-quick-customer"
                   data-value="FULL"
-                  class="h-10 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 active:scale-95"
+                  ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
+                  class="h-10 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 active:scale-95 disabled:opacity-40"
                 >
                   ${ICONS.plus}
                   <span>Novo Cliente</span>
@@ -2068,7 +2104,13 @@ function renderMobileMore(props: MobileOperationalProps): string {
             </div>
             <div>
               <span class="text-sm font-bold text-white block">Cadastrar Nova Empresa</span>
-              <span class="text-xs text-slate-400 block">${props.companiesCount ? `${props.companiesCount} empresa(s) neste terminal` : 'Criar nova empresa com NIF único'}</span>
+              <span class="text-xs text-slate-400 block">${
+                props.requiresGoogleSignInForNewCompany
+                  ? 'Requer conta Google para 2.ª empresa'
+                  : props.companiesCount
+                    ? `${props.companiesCount} empresa(s) neste terminal`
+                    : 'Criar nova empresa com NIF único'
+              }</span>
             </div>
           </div>
           <span class="text-slate-500">${ICONS.chevronRight}</span>

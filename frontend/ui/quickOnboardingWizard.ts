@@ -83,6 +83,9 @@ export interface QuickOnboardingWizardProps {
   canImportCustomers: boolean;
   canManageSettings: boolean;
   canOperateCash: boolean;
+  // Trial anónimo por terminal
+  requiresGoogleSignInForNewCompany?: boolean;
+  newCompanyBlockReason?: string | null;
 }
 
 function escapeHtml(raw: string): string {
@@ -283,17 +286,33 @@ function renderCompanyStep(props: QuickOnboardingWizardProps): string {
               }
 
               ${
-                !props.isSignedIn
-                  ? `<div class="p-2.5 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                      <span>Sem sessão Google, a empresa funciona normalmente neste dispositivo offline.</span>
+                props.requiresGoogleSignInForNewCompany
+                  ? `<div class="p-3 rounded-lg border border-blue-200 bg-blue-50 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2.5">
+                      <div class="space-y-0.5 min-w-0">
+                        <div class="font-semibold">Conta Google obrigatória para nova empresa</div>
+                        <div>${escapeHtml(
+                          props.newCompanyBlockReason ||
+                            'Apenas a 1.ª empresa local funciona sem conta Google. Continue com Google para cadastrar outra empresa.'
+                        )}</div>
+                      </div>
                       <button
                         type="button"
-                        data-action="signin-google"
+                        data-action="trial-continue-google"
                         ${!props.isOnline ? 'disabled' : ''}
-                        class="h-8 px-3 rounded-md bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
-                      >Entrar Google</button>
+                        class="h-8 px-3 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap"
+                      >Continuar com Google</button>
                     </div>`
-                  : ''
+                  : !props.isSignedIn
+                    ? `<div class="p-2.5 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                        <span>Sem sessão Google, a 1.ª empresa funciona offline até 72h ou 10 documentos.</span>
+                        <button
+                          type="button"
+                          data-action="trial-continue-google"
+                          ${!props.isOnline ? 'disabled' : ''}
+                          class="h-8 px-3 rounded-md bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                        >Continuar com Google</button>
+                      </div>`
+                    : ''
               }
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -405,7 +424,7 @@ function renderCompanyStep(props: QuickOnboardingWizardProps): string {
               <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
                   type="submit"
-                  ${props.isCreatingCompany ? 'disabled' : ''}
+                  ${props.isCreatingCompany || props.requiresGoogleSignInForNewCompany ? 'disabled' : ''}
                   class="h-10 px-5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <span>${props.isCreatingCompany ? 'A criar empresa...' : 'Criar Empresa e Avançar'}</span>
