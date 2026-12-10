@@ -80,7 +80,11 @@ function getMemberRoleDisplayName(
 }
 
 // ==================== 1. ECRÃ DE BLOQUEIO DO TERMINAL PARTILHADO ====================
-export { renderTerminalLockScreen, type OwnerPinRecoveryStep } from './terminalLockScreen';
+export {
+  renderTerminalLockScreen,
+  syncLockPinSlotsDom,
+  type OwnerPinRecoveryStep,
+} from './terminalLockScreen';
 
 // ==================== 2. MODAL POLÍTICA DE PRIVACIDADE ====================
 

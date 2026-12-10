@@ -2200,8 +2200,87 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         lockHtml.includes('type="password"') &&
         lockHtml.includes('Desbloquear Terminal') &&
         lockHtml.includes('data-action="lock-owner-recovery-open"') &&
-        lockHtml.includes('data-action="signin-google"'),
-      'Ecrã de bloqueio deve manter fluxo nativo de 3 passos, campo numérico único, recuperação do proprietário e entrada Google'
+        lockHtml.includes('data-action="signin-google"') &&
+        lockHtml.includes('data-action="select-lock-member"') &&
+        lockHtml.includes('data-pin-slot="0"') &&
+        lockHtml.includes('data-pin-slot="5"') &&
+        !lockHtml.includes('sila-pin-shake'),
+      'Ecrã de bloqueio deve manter fluxo nativo, selecção rápida em 1 toque, 6 PIN slots táteis, recuperação do proprietário e entrada Google'
+    );
+
+    const shakeLockHtml = renderTerminalLockScreen({
+      company: compRecord,
+      companies: [compRecord],
+      members: [
+        {
+          id: 'mem_owner_1',
+          companyId: 'comp_jaimona',
+          uid: 'uid_owner_1',
+          email: 'owner@jaimona.ao',
+          displayName: 'Proprietário',
+          role: 'owner',
+          allowInvoiceCancel: true,
+          pinHash: 'pbkdf2$100000$salt$hash',
+          active: true,
+          status: 'active',
+          createdAtIso: new Date().toISOString(),
+          updatedAtIso: new Date().toISOString(),
+        },
+      ],
+      roles: [],
+      selectedMemberId: 'mem_owner_1',
+      pinInput: '12',
+      newPinConfirmInput: '',
+      isSubmitting: false,
+      errorMessage: 'PIN incorreto',
+      lockReasonMessage: null,
+      isOnline: true,
+      isSignedIn: false,
+      signedInEmail: '',
+      isPlatformAdmin: false,
+      pinErrorShake: true,
+    });
+    assert(
+      shakeLockHtml.includes('sila-pin-shake') &&
+        shakeLockHtml.includes('data-pin-slot="0"\n      data-filled="true"') &&
+        shakeLockHtml.includes('data-pin-slot="2"\n      data-filled="false"\n      data-cursor="true"'),
+      'Ecrã de bloqueio deve aplicar estado preenchido nos slots activos, cursor no próximo slot e animação de erro em PIN inválido'
+    );
+
+    const manyMembers = Array.from({ length: 6 }, (_, i) => ({
+      id: `mem_op_${i + 1}`,
+      companyId: 'comp_jaimona',
+      uid: `uid_op_${i + 1}`,
+      email: `op${i + 1}@jaimona.ao`,
+      displayName: `Operador ${i + 1}`,
+      role: (i === 0 ? 'owner' : 'cashier') as 'owner' | 'cashier',
+      allowInvoiceCancel: i === 0,
+      pinHash: 'pbkdf2$100000$salt$hash',
+      active: true,
+      status: 'active' as const,
+      createdAtIso: new Date().toISOString(),
+      updatedAtIso: new Date().toISOString(),
+    }));
+    const manyMembersLockHtml = renderTerminalLockScreen({
+      company: compRecord,
+      companies: [compRecord],
+      members: manyMembers,
+      roles: [],
+      selectedMemberId: 'mem_op_1',
+      pinInput: '',
+      newPinConfirmInput: '',
+      isSubmitting: false,
+      errorMessage: null,
+      lockReasonMessage: null,
+      isOnline: true,
+      isSignedIn: false,
+      signedInEmail: '',
+      isPlatformAdmin: false,
+    });
+    assert(
+      !manyMembersLockHtml.includes('data-action="select-lock-member"') &&
+        manyMembersLockHtml.includes('id="lock-screen-member-select"'),
+      'Acima de 5 operadores activos, ecrã de bloqueio deve alternar automaticamente para selector compacto'
     );
 
     // Validação real do formato e verificação PBKDF2 do PIN único (sem fugas de credenciais)

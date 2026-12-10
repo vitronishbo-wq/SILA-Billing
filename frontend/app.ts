@@ -395,6 +395,7 @@ import {
   renderRbacMobileModal,
   renderRbacTeamSection,
   renderTerminalLockScreen,
+  syncLockPinSlotsDom,
 } from './ui/rbacViews';
 import type {
   DailyOwnerSummaryPayload,
@@ -963,6 +964,7 @@ export class SilaBillingApp {
   private lockErrorMessage: string | null = null;
   private lockReasonMessage: string | null = null;
   private isUnlockingTerminal = false;
+  private lockPinErrorShake = false;
   private lockOwnerRecoveryStep: OwnerPinRecoveryStep = 'NONE';
   private lockOwnerRecoveryVerifiedAtMs = 0;
   private lockOwnerRecoveryVerifiedCompanyId: string | null = null;
@@ -5992,10 +5994,14 @@ export class SilaBillingApp {
         this.lockPinInput = '';
         this.lockPinConfirmInput = '';
         this.lockErrorMessage = null;
+        this.lockPinErrorShake = false;
         this.lockOwnerRecoveryStep = 'NONE';
         this.lockOwnerRecoveryVerifiedAtMs = 0;
         this.lockOwnerRecoveryVerifiedCompanyId = null;
         this.render();
+        (
+          document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
+        )?.focus();
         break;
       }
       case 'lock-owner-recovery-open': {
@@ -11012,11 +11018,48 @@ export class SilaBillingApp {
           (e.target as HTMLElement | null) ||
           (document.activeElement as HTMLElement | null);
         const lockedTag = rawLockedTarget?.tagName || '';
+        const isUnlockPinInput = rawLockedTarget?.id === 'terminal-unlock-pin-input';
         const isEditableLockedTarget =
           lockedTag === 'INPUT' ||
           lockedTag === 'TEXTAREA' ||
           lockedTag === 'SELECT' ||
           Boolean(rawLockedTarget?.isContentEditable);
+
+        if (
+          isDesktopFinePointer &&
+          (e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight') &&
+          this.lockOwnerRecoveryStep === 'NONE' &&
+          (!isEditableLockedTarget || (isUnlockPinInput && this.lockPinInput.length === 0))
+        ) {
+          const activeMembers = this.members.filter(
+            (m) => resolveMemberStatus(m) === 'active'
+          );
+          if (activeMembers.length > 1) {
+            e.preventDefault();
+            const currentIdx = Math.max(
+              0,
+              activeMembers.findIndex((m) => m.id === this.lockSelectedMemberId)
+            );
+            const delta = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1;
+            const nextIdx = (currentIdx + delta + activeMembers.length) % activeMembers.length;
+            const nextMember = activeMembers[nextIdx];
+            if (nextMember) {
+              this.lockSelectedMemberId = nextMember.id;
+              this.lockPinInput = '';
+              this.lockPinConfirmInput = '';
+              this.lockErrorMessage = null;
+              this.lockPinErrorShake = false;
+              this.render();
+              (
+                document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
+              )?.focus();
+            }
+            return;
+          }
+        }
 
         if (isDesktopFinePointer && pinInput && !pinInput.disabled && !isEditableLockedTarget) {
           if (/^\d$/.test(e.key)) {
@@ -11025,6 +11068,7 @@ export class SilaBillingApp {
             if (this.lockPinInput.length < 6) {
               this.lockPinInput += e.key;
               pinInput.value = this.lockPinInput;
+              syncLockPinSlotsDom(this.lockPinInput);
             }
           } else if (e.key === 'Backspace') {
             e.preventDefault();
@@ -11032,6 +11076,7 @@ export class SilaBillingApp {
             if (this.lockPinInput.length > 0) {
               this.lockPinInput = this.lockPinInput.slice(0, -1);
               pinInput.value = this.lockPinInput;
+              syncLockPinSlotsDom(this.lockPinInput);
             }
           } else if (e.key === 'Enter' && lockedTag !== 'BUTTON' && lockedTag !== 'A') {
             e.preventDefault();
@@ -11458,6 +11503,9 @@ export class SilaBillingApp {
     ) {
       this.lockPinInput = el.value.replace(/\D/g, '').slice(0, 6);
       el.value = this.lockPinInput;
+      if (el.id === 'terminal-unlock-pin-input') {
+        syncLockPinSlotsDom(this.lockPinInput);
+      }
       return;
     }
 
@@ -12921,8 +12969,12 @@ export class SilaBillingApp {
       }
       const pinCheck = validatePinFormat(pin);
       if (!pinCheck.valid) {
+        this.lockPinErrorShake = true;
         this.lockErrorMessage = pinCheck.error || 'Introduza o seu PIN de 4 a 6 dígitos.';
         this.render();
+        (
+          document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
+        )?.focus();
         return;
       }
 
@@ -12945,6 +12997,7 @@ export class SilaBillingApp {
           await localDb.saveMember(updatedFail);
           this.members = this.members.map((m) => (m.id === updatedFail.id ? updatedFail : m));
           this.lockPinInput = '';
+          this.lockPinErrorShake = true;
           const lockNote =
             lockout.lockoutSeconds > 0
               ? ` Bloqueado por ${lockout.lockoutSeconds}s (${lockout.failedAttempts} tentativas).`
@@ -13001,6 +13054,11 @@ export class SilaBillingApp {
       } finally {
         this.isUnlockingTerminal = false;
         this.render();
+        if (this.isTerminalLocked()) {
+          (
+            document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
+          )?.focus();
+        }
       }
       return;
     }
@@ -17476,6 +17534,7 @@ export class SilaBillingApp {
           signedInEmail: this.user?.email || '',
           isPlatformAdmin: Boolean(this.user && isPlatformAdminEmail(this.user.email)),
           ownerRecoveryStep: this.lockOwnerRecoveryStep,
+          pinErrorShake: this.lockPinErrorShake,
         })}
         ${
           this.showPrivacyPolicyModal
@@ -17512,6 +17571,7 @@ export class SilaBillingApp {
             : ''
         }
       `;
+      this.lockPinErrorShake = false;
       return;
     }
 
