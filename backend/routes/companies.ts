@@ -1,5 +1,14 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Response } from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
+import { buildMasterProfileMap } from '../../src/core/cloudMasterMapper.ts';
+import {
+  validateAndBuildCustomer,
+  type CustomerDraftInput,
+} from '../../src/core/customerValidator.ts';
+import {
+  canChangeCustomerNif,
+  isSignedFiscalDocumentRecord,
+} from '../../src/core/nifValidator.ts';
 import {
   buildDefaultCompanyRoles,
   canActorManageRoleDefinition,
@@ -16,9 +25,13 @@ import {
   normalizeCompanyNif,
   validateCompanyNif,
   VITRONIS_INSTITUTIONAL,
+  type AngolaTaxRegime,
   type CompanyMember,
+  type CompanyProfile,
   type CompanyRole,
   type CompanyRoleDefinition,
+  type CustomerPaymentTerms,
+  type CustomerType,
   type MemberPermissionOverrides,
   type PermissionKey,
   type PlanTier,
@@ -33,249 +46,720 @@ import {
 export const companiesRouter = Router();
 
 const MAX_COMPANIES_PER_STANDARD_USER = 3;
+const COMPANY_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function sanitizeId(raw: string): string {
   return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'item_default';
 }
 
+export interface CompanyRegisterRouterDeps {
+  authenticate?: (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => void | Promise<void>;
+  getContext?: typeof getFirebaseAdminContext;
+  checkAdmin?: typeof checkIsPlatformAdmin;
+}
+
 /**
  * POST /api/companies/register
- * Regista atomicamente uma empresa no Cloud Firestore garantindo 1 NIF = 1 Empresa.
+ * Regista atomicamente uma empresa no Cloud Firestore garantindo 1 NIF = 1 Empresa
+ * e vinculação exclusivamente pelo UID verificado do Google (`req.auth.uid`).
  */
-companiesRouter.post('/register', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
-  const user = req.firebaseUser!;
-  const ctx = getFirebaseAdminContext();
+export function createCompanyRegisterRouter(deps: CompanyRegisterRouterDeps = {}): Router {
+  const router = Router();
+  const authenticate = deps.authenticate || requireFirebaseAuth;
+  const getContext = deps.getContext || getFirebaseAdminContext;
+  const checkAdmin = deps.checkAdmin || checkIsPlatformAdmin;
 
-  const body = req.body as {
-    id?: string;
-    legalName?: string;
-    shortName?: string;
-    nif?: string;
-    address?: string;
-    cityCountry?: string;
-    phone?: string;
-    email?: string;
-    tagline?: string;
-    baseSequence?: number;
-    termsAcceptedVersion?: string;
-    termsAcceptedAtIso?: string;
-  };
+  router.post('/register', authenticate, async (req: AuthenticatedRequest, res) => {
+    const authIdentity = req.auth || (
+      req.firebaseUser?.uid && req.firebaseUser?.email
+        ? {
+            uid: req.firebaseUser.uid,
+            email: req.firebaseUser.email,
+            signInProvider: 'google.com' as const,
+          }
+        : null
+    );
 
-  const legalName = String(body?.legalName || '').trim();
-  const shortName = String(body?.shortName || legalName).trim();
-  const rawNif = String(body?.nif || '').trim();
-
-  if (!legalName || !shortName) {
-    res.status(400).json({
-      ok: false,
-      error: 'A designação social e o nome curto da empresa são obrigatórios.',
-    });
-    return;
-  }
-
-  const nifValidation = validateCompanyNif(rawNif);
-  if (!nifValidation.valid) {
-    res.status(400).json({
-      ok: false,
-      error: nifValidation.error || 'NIF empresarial inválido.',
-    });
-    return;
-  }
-
-  if (!ctx.db || !ctx.hasExplicitCredentials) {
-    res.status(503).json({
-      ok: false,
-      error: 'Serviço Firestore Admin indisponível para validação centralizada neste momento.',
-    });
-    return;
-  }
-
-  const db = ctx.db;
-  const normalizedNif = nifValidation.normalized;
-  const companyId = sanitizeId(body?.id || `comp_${Date.now()}`);
-  const isGlobalAdmin = await checkIsPlatformAdmin(user, db);
-
-  if (companyId === JAIMONA_COMPANY_ID && !isJaimonaOwnerEmail(user.email) && !isGlobalAdmin) {
-    res.status(403).json({
-      ok: false,
-      error: 'Este identificador empresarial pertence exclusivamente ao titular registado da empresa JAIMONA.',
-    });
-    return;
-  }
-
-  try {
-    // Regra igualitária para todas as empresas: limite de criação gratuita por conta comum
-    if (!isGlobalAdmin) {
-      const ownedSnap = await db
-        .collection('companies')
-        .where('ownerUid', '==', user.uid)
-        .limit(MAX_COMPANIES_PER_STANDARD_USER + 1)
-        .get();
-
-      const alreadyOwnsTarget = ownedSnap.docs.some((d) => d.id === companyId);
-      if (!alreadyOwnsTarget && ownedSnap.size >= MAX_COMPANIES_PER_STANDARD_USER) {
-        res.status(429).json({
-          ok: false,
-          error: `Limite atingido: cada conta pode registar até ${MAX_COMPANIES_PER_STANDARD_USER} empresas autonomamente. Contacte o suporte VITRONIS para expansão corporativa.`,
-        });
-        return;
-      }
+    if (!authIdentity || !authIdentity.uid || !authIdentity.email) {
+      res.status(401).json({
+        ok: false,
+        error: 'Identidade Google verificada ausente na sessão.',
+      });
+      return;
     }
 
-    const cityCountry = String(body?.cityCountry || 'Angola').trim().slice(0, 80) || 'Angola';
-    const address = String(body?.address || cityCountry).trim().slice(0, 160) || cityCountry;
-    const phone = String(body?.phone || '').trim().slice(0, 40);
-    const email = String(body?.email || user.email || '').trim().slice(0, 120);
-    const tagline =
-      String(body?.tagline || 'Obrigado pela preferência').trim().slice(0, 120) ||
-      'Obrigado pela preferência';
-    const baseSequence = Math.max(0, Number(body?.baseSequence) || 0);
+    const uid = authIdentity.uid;
+    const authEmail = authIdentity.email;
+    const displayNameFromToken = String(req.firebaseUser?.name || authEmail || 'Proprietário').slice(0, 120);
+    const ctx = getContext();
 
-    await db.runTransaction(async (tx) => {
-      const nifRef = db.collection('company_nifs').doc(normalizedNif);
-      const companyRef = db.collection('companies').doc(companyId);
-      const memberRef = companyRef.collection('members').doc(user.uid);
-      const userLinkRef = db
-        .collection('users')
-        .doc(user.uid)
-        .collection('company_links')
-        .doc(companyId);
+    // Nota de segurança: ownerUid e ownerEmail do req.body são estritamente ignorados.
+    const body = (req.body || {}) as {
+      id?: string;
+      legalName?: string;
+      shortName?: string;
+      nif?: string;
+      address?: string;
+      cityCountry?: string;
+      phone?: string;
+      email?: string;
+      tagline?: string;
+      taxRegime?: string;
+      masterProfile?: Record<string, unknown>;
+      baseSequence?: number;
+      termsAcceptedVersion?: string;
+      termsAcceptedAtIso?: string;
+    };
 
-      const [nifSnap, compSnap] = await Promise.all([tx.get(nifRef), tx.get(companyRef)]);
+    const rawId = typeof body.id === 'string' ? body.id.trim() : '';
+    if (body.id !== undefined && !COMPANY_ID_PATTERN.test(rawId)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Identificador da empresa (companyId) inválido.',
+      });
+      return;
+    }
+    const companyId = rawId || `comp_${Date.now()}`;
 
-      if (nifSnap.exists) {
-        const existingCompanyId = String(nifSnap.data()?.companyId || '');
-        const existingShortName = String(nifSnap.data()?.shortName || 'outra empresa');
-        if (existingCompanyId !== companyId) {
-          throw new Error(
-            `CONFLICT_NIF:O NIF ${rawNif} já se encontra registado na empresa "${existingShortName}". Cada NIF cria apenas uma única empresa no sistema.`
-          );
+    const legalName = String(body.legalName || '').trim();
+    const shortName = String(body.shortName || legalName).trim();
+    const rawNif = String(body.nif || '').trim();
+
+    if (!legalName || !shortName) {
+      res.status(400).json({
+        ok: false,
+        error: 'A designação social e o nome curto da empresa são obrigatórios.',
+      });
+      return;
+    }
+
+    const nifValidation = validateCompanyNif(rawNif);
+    if (!nifValidation.valid) {
+      res.status(400).json({
+        ok: false,
+        error: nifValidation.error || 'NIF empresarial inválido.',
+      });
+      return;
+    }
+
+    const rawMp =
+      body.masterProfile && typeof body.masterProfile === 'object' && !Array.isArray(body.masterProfile)
+        ? body.masterProfile
+        : {};
+    const rawTaxRegime = String(rawMp.taxRegime ?? body.taxRegime ?? '').trim();
+    if (rawTaxRegime !== 'GERAL' && rawTaxRegime !== 'SIMPLIFICADO' && rawTaxRegime !== 'EXCLUSAO') {
+      res.status(400).json({
+        ok: false,
+        error: 'Regime de IVA (masterProfile.taxRegime) inválido ou ausente.',
+      });
+      return;
+    }
+
+    if (!ctx.db || !ctx.hasExplicitCredentials) {
+      res.status(503).json({
+        ok: false,
+        error: 'Serviço Firestore Admin indisponível para validação centralizada neste momento.',
+      });
+      return;
+    }
+
+    const db = ctx.db;
+    const normalizedNif = nifValidation.normalized;
+    const isGlobalAdmin = req.firebaseUser ? await checkAdmin(req.firebaseUser, db) : false;
+
+    if (companyId === JAIMONA_COMPANY_ID && !isJaimonaOwnerEmail(authEmail)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Este identificador empresarial pertence exclusivamente ao titular registado da empresa JAIMONA.',
+      });
+      return;
+    }
+
+    try {
+      // Regra igualitária para todas as empresas: limite de criação gratuita por conta comum
+      if (!isGlobalAdmin) {
+        const ownedSnap = await db
+          .collection('companies')
+          .where('ownerUid', '==', uid)
+          .limit(MAX_COMPANIES_PER_STANDARD_USER + 1)
+          .get();
+
+        const alreadyOwnsTarget = ownedSnap.docs.some((d) => d.id === companyId);
+        if (!alreadyOwnsTarget && ownedSnap.size >= MAX_COMPANIES_PER_STANDARD_USER) {
+          res.status(429).json({
+            ok: false,
+            error: `Limite atingido: cada conta pode registar até ${MAX_COMPANIES_PER_STANDARD_USER} empresas autonomamente. Contacte o suporte VITRONIS para expansão corporativa.`,
+          });
+          return;
         }
       }
 
-      if (compSnap.exists && compSnap.data()?.ownerUid !== user.uid && !isGlobalAdmin) {
-        throw new Error('FORBIDDEN_COMPANY:Esta empresa pertence a outro proprietário.');
+      const cityCountry = String(body.cityCountry || 'Angola').trim().slice(0, 80) || 'Angola';
+      const address = String(body.address || cityCountry).trim().slice(0, 160) || cityCountry;
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      const email = String(body.email || authEmail || '').trim().slice(0, 120);
+      const tagline =
+        String(body.tagline || 'Obrigado pela preferência').trim().slice(0, 120) ||
+        'Obrigado pela preferência';
+      const baseSequence = Math.max(0, Number(body.baseSequence) || 0);
+
+      const profileCandidate = {
+        ...(rawMp as Partial<CompanyProfile>),
+        legalName: legalName.slice(0, 160),
+        shortName: shortName.slice(0, 64),
+        nif: rawNif.slice(0, 32),
+        address,
+        cityCountry,
+        phone,
+        email,
+        tagline,
+        taxRegime: rawTaxRegime as AngolaTaxRegime,
+        agtEnvironment: rawMp.agtEnvironment === 'PRODUCAO' ? 'PRODUCAO' : 'SIMULACAO',
+      } as CompanyProfile;
+      const sanitizedMasterProfile = buildMasterProfileMap(profileCandidate);
+
+      const confirmedAtIso = new Date().toISOString();
+      let resolvedOwnerEmailOut = authEmail;
+
+      await db.runTransaction(async (tx) => {
+        const nifRef = db.collection('company_nifs').doc(normalizedNif);
+        const companyRef = db.collection('companies').doc(companyId);
+        const memberRef = companyRef.collection('members').doc(uid);
+        const userLinkRef = db
+          .collection('users')
+          .doc(uid)
+          .collection('company_links')
+          .doc(companyId);
+
+        const [nifSnap, compSnap, memberSnap] = await Promise.all([
+          tx.get(nifRef),
+          tx.get(companyRef),
+          tx.get(memberRef),
+        ]);
+
+        if (nifSnap.exists) {
+          const nifData = nifSnap.data() || {};
+          const existingCompanyId = String(nifData.companyId || '');
+          const existingShortName = String(nifData.shortName || 'outra empresa');
+          const existingNifOwnerUid = String(nifData.ownerUid || '');
+          if (existingCompanyId !== companyId) {
+            throw new Error(
+              `CONFLICT_NIF:O NIF ${rawNif} já se encontra registado na empresa "${existingShortName}". Cada NIF cria apenas uma única empresa no sistema.`
+            );
+          }
+          if (existingNifOwnerUid && existingNifOwnerUid !== uid) {
+            throw new Error('FORBIDDEN_COMPANY:Este NIF pertence a outro proprietário.');
+          }
+        }
+
+        if (compSnap.exists) {
+          const existingOwnerUid = String(compSnap.data()?.ownerUid || '');
+          if (!existingOwnerUid || existingOwnerUid !== uid) {
+            throw new Error('FORBIDDEN_COMPANY:Esta empresa pertence a outro proprietário.');
+          }
+        }
+
+        const defaultPlan: PlanTier =
+          companyId === JAIMONA_COMPANY_ID ? 'PROFISSIONAL' : 'FREE';
+        const existingPlan = compSnap.data()?.planTier as PlanTier | undefined;
+        const planTier: PlanTier =
+          companyId === JAIMONA_COMPANY_ID && (!existingPlan || existingPlan === 'FREE')
+            ? 'PROFISSIONAL'
+            : existingPlan || defaultPlan;
+        const commercialActive =
+          companyId === JAIMONA_COMPANY_ID
+            ? true
+            : Boolean(compSnap.data()?.commercialActive ?? planTier !== 'FREE');
+        const resolvedOwnerEmail =
+          companyId === JAIMONA_COMPANY_ID
+            ? JAIMONA_OWNER_EMAIL
+            : String(compSnap.data()?.ownerEmail || authEmail || '').slice(0, 120);
+        resolvedOwnerEmailOut = resolvedOwnerEmail;
+
+        const termsAcceptedVersion = String(
+          compSnap.data()?.termsAcceptedVersion ||
+            body.termsAcceptedVersion ||
+            VITRONIS_INSTITUTIONAL.termsVersion
+        ).slice(0, 32);
+        const termsAcceptedAtIso = String(
+          compSnap.data()?.termsAcceptedAtIso ||
+            body.termsAcceptedAtIso ||
+            confirmedAtIso
+        ).slice(0, 40);
+
+        tx.set(
+          nifRef,
+          {
+            normalizedNif,
+            companyId,
+            ownerUid: uid,
+            shortName: shortName.slice(0, 64),
+            createdAt:
+              nifSnap.exists && nifSnap.data()?.createdAt
+                ? nifSnap.data()!.createdAt
+                : FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        tx.set(
+          companyRef,
+          {
+            id: companyId,
+            normalizedNif,
+            ownerUid: uid,
+            ownerEmail: resolvedOwnerEmail,
+            legalName: legalName.slice(0, 160),
+            shortName: shortName.slice(0, 64),
+            nif: rawNif.slice(0, 32),
+            address,
+            cityCountry,
+            phone,
+            email,
+            tagline,
+            masterProfile: sanitizedMasterProfile,
+            status: compSnap.data()?.status || 'active',
+            planTier,
+            commercialActive,
+            baseSequence: Number(compSnap.data()?.baseSequence ?? baseSequence) || baseSequence,
+            allowManagerCancel: Boolean(compSnap.data()?.allowManagerCancel ?? false),
+            termsAcceptedVersion,
+            termsAcceptedAtIso,
+            createdAt:
+              compSnap.exists && compSnap.data()?.createdAt
+                ? compSnap.data()!.createdAt
+                : FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        tx.set(
+          memberRef,
+          {
+            id: uid,
+            companyId,
+            companyOwnerUid: uid,
+            uid,
+            email: authEmail.slice(0, 120),
+            emailLower: authEmail.trim().toLowerCase().slice(0, 120),
+            displayName: displayNameFromToken,
+            role: 'owner',
+            allowInvoiceCancel: true,
+            active: true,
+            createdAt:
+              memberSnap.exists && memberSnap.data()?.createdAt
+                ? memberSnap.data()!.createdAt
+                : FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        tx.set(
+          userLinkRef,
+          {
+            companyId,
+            uid,
+            role: 'owner',
+            shortName: shortName.slice(0, 64),
+            nif: rawNif.slice(0, 32),
+            normalizedNif,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      });
+
+      res.status(200).json({
+        ok: true,
+        persistedInFirestore: true,
+        companyId,
+        normalizedNif,
+        ownerUid: uid,
+        ownerEmail: resolvedOwnerEmailOut,
+        confirmedAtIso,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao registar empresa.';
+      if (msg.startsWith('CONFLICT_NIF:')) {
+        res.status(409).json({ ok: false, error: msg.slice('CONFLICT_NIF:'.length) });
+        return;
       }
+      if (msg.startsWith('FORBIDDEN_COMPANY:')) {
+        res.status(403).json({ ok: false, error: msg.slice('FORBIDDEN_COMPANY:'.length) });
+        return;
+      }
+      res.status(500).json({ ok: false, error: msg });
+    }
+  });
 
-      const defaultPlan: PlanTier =
-        companyId === JAIMONA_COMPANY_ID ? 'PROFISSIONAL' : 'FREE';
-      const existingPlan = compSnap.data()?.planTier as PlanTier | undefined;
-      const planTier: PlanTier =
-        companyId === JAIMONA_COMPANY_ID && (!existingPlan || existingPlan === 'FREE')
-          ? 'PROFISSIONAL'
-          : existingPlan || defaultPlan;
-      const commercialActive =
-        companyId === JAIMONA_COMPANY_ID
-          ? true
-          : Boolean(compSnap.data()?.commercialActive ?? planTier !== 'FREE');
-      const resolvedOwnerEmail =
-        companyId === JAIMONA_COMPANY_ID
-          ? JAIMONA_OWNER_EMAIL
-          : (compSnap.data()?.ownerEmail || user.email || '').slice(0, 120);
-      const termsAcceptedVersion = String(
-        compSnap.data()?.termsAcceptedVersion ||
-          body?.termsAcceptedVersion ||
-          VITRONIS_INSTITUTIONAL.termsVersion
-      ).slice(0, 32);
-      const termsAcceptedAtIso = String(
-        compSnap.data()?.termsAcceptedAtIso ||
-          body?.termsAcceptedAtIso ||
-          new Date().toISOString()
-      ).slice(0, 40);
+  return router;
+}
 
-      tx.set(
-        nifRef,
-        {
-          normalizedNif,
-          companyId,
-          ownerUid: compSnap.data()?.ownerUid || user.uid,
-          shortName: shortName.slice(0, 64),
-          createdAt: nifSnap.exists ? nifSnap.data()!.createdAt : FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+companiesRouter.use('/', createCompanyRegisterRouter());
 
-      tx.set(
-        companyRef,
-        {
-          id: companyId,
-          normalizedNif,
-          ownerUid: compSnap.data()?.ownerUid || user.uid,
-          ownerEmail: resolvedOwnerEmail,
-          legalName: legalName.slice(0, 160),
-          shortName: shortName.slice(0, 64),
-          nif: rawNif.slice(0, 32),
-          address,
-          cityCountry,
-          phone,
-          email,
-          tagline,
-          status: compSnap.data()?.status || 'active',
-          planTier,
-          commercialActive,
-          baseSequence: Number(compSnap.data()?.baseSequence ?? baseSequence) || baseSequence,
-          allowManagerCancel: Boolean(compSnap.data()?.allowManagerCancel ?? false),
-          termsAcceptedVersion,
-          termsAcceptedAtIso,
-          createdAt: compSnap.exists ? compSnap.data()!.createdAt : FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+export interface CompanyCustomersRouterDeps {
+  authenticate?: (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => void | Promise<void>;
+  getContext?: typeof getFirebaseAdminContext;
+  verifyMembership?: typeof verifyCompanyMembershipServer;
+}
 
-      tx.set(
-        memberRef,
-        {
-          id: `${companyId}_${user.uid}`.slice(0, 128),
-          companyId,
-          companyOwnerUid: compSnap.data()?.ownerUid || user.uid,
-          uid: user.uid,
-          email: (user.email || '').slice(0, 120),
-          emailLower: (user.email || '').trim().toLowerCase().slice(0, 120),
-          displayName: (user.name || user.email || 'Proprietário').slice(0, 120),
-          role: 'owner',
-          allowInvoiceCancel: true,
-          active: true,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+/**
+ * Rotas autoritativas de clientes (/api/companies/:companyId/customers):
+ * - Valida NIF via módulo central (validateNif / validateAndBuildCustomer).
+ * - Na edição, verifica transacionalmente se existem faturas assinadas (saftHashFull/saftHash4)
+ *   e bloqueia alteração de NIF com HTTP 409 (CUSTOMER_NIF_IMMUTABLE).
+ */
+export function createCompanyCustomersRouter(
+  deps: CompanyCustomersRouterDeps = {}
+): Router {
+  const router = Router();
+  const authenticate = deps.authenticate || requireFirebaseAuth;
+  const getContext = deps.getContext || getFirebaseAdminContext;
+  const verifyMembership = deps.verifyMembership || verifyCompanyMembershipServer;
 
-      tx.set(
-        userLinkRef,
-        {
-          companyId,
-          uid: user.uid,
-          role: 'owner',
-          shortName: shortName.slice(0, 64),
-          nif: rawNif.slice(0, 32),
-          normalizedNif,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    });
+  const handleUpsertCustomer = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    isEdit: boolean
+  ): Promise<void> => {
+    const user = req.firebaseUser || (
+      req.auth?.uid
+        ? {
+            uid: req.auth.uid,
+            email: req.auth.email,
+            email_verified: true,
+          }
+        : null
+    );
+    if (!user || !user.uid) {
+      res.status(401).json({ ok: false, error: 'Sessão Google não autenticada.' });
+      return;
+    }
 
-    res.status(200).json({
-      ok: true,
+    const rawCompanyId = String(req.params.companyId || '').trim();
+    if (!rawCompanyId || !COMPANY_ID_PATTERN.test(rawCompanyId)) {
+      res.status(400).json({ ok: false, error: 'Identificador da empresa (companyId) inválido.' });
+      return;
+    }
+    const companyId = sanitizeId(rawCompanyId);
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawCustomerId = String(
+      isEdit ? req.params.customerId || body.id || '' : body.id || ''
+    ).trim();
+    if (isEdit && (!rawCustomerId || !COMPANY_ID_PATTERN.test(rawCustomerId))) {
+      res.status(400).json({ ok: false, error: 'Identificador do cliente (customerId) inválido.' });
+      return;
+    }
+    const customerId = rawCustomerId
+      ? sanitizeId(rawCustomerId)
+      : `cust_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const rawCustomerType = String(body.customerType || 'PARTICULAR').trim().toUpperCase();
+    const customerType: CustomerType =
+      rawCustomerType === 'CONSUMIDOR_FINAL' ||
+      rawCustomerType === 'PARTICULAR' ||
+      rawCustomerType === 'EMPRESA' ||
+      rawCustomerType === 'ESTRANGEIRO'
+        ? rawCustomerType
+        : 'PARTICULAR';
+
+    const rawCreditLimit = Number(body.creditLimit);
+    const creditLimit =
+      Number.isFinite(rawCreditLimit) && rawCreditLimit > 0
+        ? Math.min(999999999, Math.round(rawCreditLimit * 100) / 100)
+        : undefined;
+
+    const draft: CustomerDraftInput = {
+      id: customerId,
       companyId,
-      normalizedNif,
+      customerType,
+      active: body.active !== false,
+      internalCode: typeof body.internalCode === 'string' ? body.internalCode : undefined,
+      name: String(body.name || ''),
+      nif: String(body.nif || ''),
+      countryCode: typeof body.countryCode === 'string' ? body.countryCode : undefined,
+      foreignTaxId: typeof body.foreignTaxId === 'string' ? body.foreignTaxId : undefined,
+      phone: String(body.phone || ''),
+      email: typeof body.email === 'string' ? body.email : undefined,
+      province: typeof body.province === 'string' ? body.province : undefined,
+      municipality: typeof body.municipality === 'string' ? body.municipality : undefined,
+      address: String(body.address || ''),
+      locality: typeof body.locality === 'string' ? body.locality : undefined,
+      creditLimit,
+      paymentTerms: (typeof body.paymentTerms === 'string'
+        ? body.paymentTerms
+        : 'IMEDIATO') as CustomerPaymentTerms,
+      hasCreditAccount:
+        typeof body.hasCreditAccount === 'boolean' ? body.hasCreditAccount : undefined,
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      bankName: typeof body.bankName === 'string' ? body.bankName : undefined,
+      bankIban: typeof body.bankIban === 'string' ? body.bankIban : undefined,
+      documentRef: typeof body.documentRef === 'string' ? body.documentRef : undefined,
+      representativeName:
+        typeof body.representativeName === 'string' ? body.representativeName : undefined,
+      representativePhone:
+        typeof body.representativePhone === 'string' ? body.representativePhone : undefined,
+      specialCreditNotes:
+        typeof body.specialCreditNotes === 'string' ? body.specialCreditNotes : undefined,
+      confirmedNifWarnings: Boolean(body.confirmedNifWarnings),
+    };
+
+    const validation = validateAndBuildCustomer(draft, {
+      companyId,
+      existingCustomers: [],
+      isQuickPosMode: Boolean(body.isQuickPosMode),
+      confirmedNifWarnings: Boolean(body.confirmedNifWarnings),
+      requireWarningConfirmation: body.requireWarningConfirmation !== false,
     });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Erro ao registar empresa.';
-    if (msg.startsWith('CONFLICT_NIF:')) {
-      res.status(409).json({ ok: false, error: msg.slice('CONFLICT_NIF:'.length) });
+
+    if (!validation.ok || !validation.customer) {
+      res.status(400).json({
+        ok: false,
+        code: validation.code || 'INVALID_CUSTOMER_NIF',
+        error: validation.error || 'Dados de cliente ou NIF inválidos.',
+        requiresNifConfirmation: Boolean(validation.requiresNifConfirmation),
+      });
       return;
     }
-    if (msg.startsWith('FORBIDDEN_COMPANY:')) {
-      res.status(403).json({ ok: false, error: msg.slice('FORBIDDEN_COMPANY:'.length) });
+
+    const ctx = getContext();
+    if (!ctx.db || !ctx.hasExplicitCredentials) {
+      res.status(200).json({
+        ok: true,
+        persistedInFirestore: false,
+        customer: validation.customer,
+      });
       return;
     }
-    res.status(500).json({ ok: false, error: msg });
-  }
-});
+
+    const membership = await verifyMembership(ctx.db, companyId, user as Parameters<typeof verifyCompanyMembershipServer>[2]);
+    if (!membership || !membership.existsInCloud) {
+      res.status(403).json({ ok: false, error: 'Acesso negado à empresa.' });
+      return;
+    }
+    if (membership.companyStatus === 'suspended') {
+      res.status(403).json({ ok: false, error: 'A empresa encontra-se suspensa.' });
+      return;
+    }
+
+    const canWrite = isEdit
+      ? Boolean(membership.permissions.customers_manage || membership.role === 'owner')
+      : Boolean(
+          membership.permissions.customers_create ||
+            membership.permissions.customers_manage ||
+            membership.role === 'owner'
+        );
+    if (!canWrite) {
+      res.status(403).json({
+        ok: false,
+        error: isEdit
+          ? 'Sem permissão para editar clientes existentes.'
+          : 'Sem permissão para cadastrar clientes.',
+      });
+      return;
+    }
+
+    const built = validation.customer;
+    const companyOwnerUid = String(membership.companyData?.ownerUid || user.uid);
+    const db = ctx.db;
+
+    try {
+      await db.runTransaction(async (tx) => {
+        const compRef = db.collection('companies').doc(companyId);
+        const custRef = compRef.collection('customers').doc(customerId);
+        const privRef = custRef.collection('private').doc('contact');
+        const invoicesQuery = compRef
+          .collection('invoices')
+          .where('customerId', '==', customerId);
+
+        const [existingSnap, invoicesSnap, dupSnap] = await Promise.all([
+          tx.get(custRef),
+          tx.get(invoicesQuery),
+          built.normalizedNif
+            ? tx.get(
+                compRef
+                  .collection('customers')
+                  .where('normalizedNif', '==', built.normalizedNif)
+                  .limit(5)
+              )
+            : Promise.resolve(null),
+        ]);
+
+        if (dupSnap) {
+          const dupDoc = dupSnap.docs.find((d) => d.id !== customerId);
+          if (dupDoc) {
+            const dupData = dupDoc.data() || {};
+            throw new Error(
+              `CUSTOMER_DUPLICATE_NIF:Já existe um cliente cadastrado com esta identificação fiscal (${dupData.internalCode ? `${String(dupData.internalCode)} · ` : ''}${String(dupData.name || dupDoc.id)}).`
+            );
+          }
+        }
+
+        const signedInvoices = invoicesSnap.docs.filter((docSnap) => {
+          const invData = docSnap.data() || {};
+          return isSignedFiscalDocumentRecord({
+            docType: invData.docType,
+            saftHashFull: invData.saftHashFull,
+            saftHash4: invData.saftHash4,
+          });
+        });
+        const hasSignedFiscalDocuments = signedInvoices.length > 0;
+
+        if (existingSnap.exists || hasSignedFiscalDocuments) {
+          const existingData = existingSnap.exists
+            ? (existingSnap.data() as Record<string, unknown>)
+            : null;
+          const currentNifFromDoc = existingData
+            ? existingData.customerType === 'ESTRANGEIRO' && existingData.foreignTaxId
+              ? existingData.foreignTaxId
+              : existingData.nif
+            : signedInvoices[0]?.data()?.customerNif;
+
+          const immutability = canChangeCustomerNif({
+            currentNif: currentNifFromDoc,
+            newNif: built.nif,
+            currentCustomerType: existingData?.customerType,
+            newCustomerType: built.customerType,
+            currentCountryCode: existingData?.countryCode,
+            newCountryCode: built.countryCode,
+            currentForeignTaxId: existingData?.foreignTaxId,
+            newForeignTaxId: built.foreignTaxId,
+            currentNormalizedNif: existingData?.normalizedNif,
+            newNormalizedNif: built.normalizedNif,
+            hasSignedFiscalDocuments,
+          });
+          if (!immutability.allowed) {
+            throw new Error(
+              `CUSTOMER_NIF_IMMUTABLE:${immutability.reason || 'O NIF deste cliente é imutável porque já existem documentos fiscais assinados.'}`
+            );
+          }
+        }
+
+        const creditLimitVal =
+          typeof built.creditLimit === 'number' && Number.isFinite(built.creditLimit)
+            ? Math.min(999999999, Math.max(0, built.creditLimit))
+            : 0;
+        const resolvedInternalCode = String(
+          built.internalCode || existingSnap.data()?.internalCode || ''
+        ).slice(0, 24);
+        const publicPayload: Record<string, unknown> = {
+          id: customerId,
+          companyId,
+          companyOwnerUid,
+          updatedByUid: user.uid,
+          ...(resolvedInternalCode ? { internalCode: resolvedInternalCode } : {}),
+          ...(built.customerType ? { customerType: built.customerType } : {}),
+          active: built.active !== false,
+          name: built.name.slice(0, 160),
+          nif: (built.nif || '').slice(0, 32),
+          ...(built.normalizedNif ? { normalizedNif: built.normalizedNif.slice(0, 48) } : {}),
+          ...(built.countryCode ? { countryCode: built.countryCode.slice(0, 8) } : {}),
+          ...(built.foreignTaxId ? { foreignTaxId: built.foreignTaxId.slice(0, 40) } : {}),
+          ...(built.province ? { province: built.province.slice(0, 80) } : {}),
+          ...(built.municipality ? { municipality: built.municipality.slice(0, 80) } : {}),
+          locality: (built.locality || '').slice(0, 160),
+          creditLimit: creditLimitVal,
+          ...(built.paymentTerms ? { paymentTerms: built.paymentTerms } : {}),
+          hasCreditAccount: Boolean(built.hasCreditAccount || creditLimitVal > 0),
+          ...(built.notes ? { notes: built.notes.slice(0, 500) } : {}),
+          ...(built.documentRef ? { documentRef: built.documentRef.slice(0, 80) } : {}),
+          ...(built.specialCreditNotes
+            ? { specialCreditNotes: built.specialCreditNotes.slice(0, 300) }
+            : {}),
+          ...(Array.isArray(built.changeHistory) && built.changeHistory.length > 0
+            ? {
+                changeHistory: built.changeHistory.slice(0, 20).map((h) => ({
+                  changedAtIso: String(h.changedAtIso || '').slice(0, 40),
+                  changedBy: String(h.changedBy || 'Operador').slice(0, 80),
+                  summary: String(h.summary || '').slice(0, 240),
+                })),
+              }
+            : {}),
+          createdAt: existingSnap.exists
+            ? existingSnap.data()?.createdAt || FieldValue.serverTimestamp()
+            : FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        const privatePayload: Record<string, unknown> = {
+          companyId,
+          companyOwnerUid,
+          updatedByUid: user.uid,
+          phone: (built.phone || '').slice(0, 40),
+          ...(built.email ? { email: built.email.slice(0, 120) } : {}),
+          address: (built.address || '').slice(0, 200),
+          ...(built.bankName ? { bankName: built.bankName.slice(0, 80) } : {}),
+          ...(built.bankIban ? { bankIban: built.bankIban.slice(0, 48) } : {}),
+          ...(built.representativeName
+            ? { representativeName: built.representativeName.slice(0, 120) }
+            : {}),
+          ...(built.representativePhone
+            ? { representativePhone: built.representativePhone.slice(0, 40) }
+            : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        tx.set(custRef, publicPayload, { merge: false });
+        tx.set(privRef, privatePayload, { merge: false });
+      });
+
+      res.status(isEdit ? 200 : 201).json({
+        ok: true,
+        persistedInFirestore: true,
+        customerId,
+        normalizedNif: built.normalizedNif || '',
+        nif: built.nif,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao gravar cliente.';
+      if (msg.startsWith('CUSTOMER_NIF_IMMUTABLE:')) {
+        res.status(409).json({
+          ok: false,
+          code: 'CUSTOMER_NIF_IMMUTABLE',
+          error: msg.slice('CUSTOMER_NIF_IMMUTABLE:'.length),
+        });
+        return;
+      }
+      if (msg.startsWith('CUSTOMER_DUPLICATE_NIF:')) {
+        res.status(409).json({
+          ok: false,
+          code: 'CUSTOMER_DUPLICATE_NIF',
+          error: msg.slice('CUSTOMER_DUPLICATE_NIF:'.length),
+        });
+        return;
+      }
+      res.status(500).json({ ok: false, error: msg });
+    }
+  };
+
+  router.post('/:companyId/customers', authenticate, async (req: AuthenticatedRequest, res) => {
+    await handleUpsertCustomer(req, res, false);
+  });
+
+  router.put(
+    '/:companyId/customers/:customerId',
+    authenticate,
+    async (req: AuthenticatedRequest, res) => {
+      await handleUpsertCustomer(req, res, true);
+    }
+  );
+
+  return router;
+}
+
+companiesRouter.use('/', createCompanyCustomersRouter());
 
 /**
  * GET /api/companies/:companyId/workspace

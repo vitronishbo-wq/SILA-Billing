@@ -14,7 +14,9 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
     }
 
     function isVerifiedOwner(userId) {
@@ -1376,32 +1378,7 @@ service cloud.firestore {
       allow list: if isVerifiedOwner(userId)
         && existing().uid == request.auth.uid;
 
-      allow create: if isVerifiedOwner(userId)
-        && isValidId(userId)
-        && isValidId(companyId)
-        && isValidUserCompanyLink(incoming(), companyId)
-        && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/companies/$(companyId))
-        && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerUid == request.auth.uid;
-
-      allow update: if isVerifiedOwner(userId)
-        && isValidId(userId)
-        && isValidId(companyId)
-        && isValidUserCompanyLink(incoming(), companyId)
-        && existing().uid == request.auth.uid
-        && incoming().uid == existing().uid
-        && incoming().companyId == existing().companyId
-        && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'role', 'shortName', 'nif', 'normalizedNif', 'updatedAt'
-          ])
-        );
-
-      allow delete: if isVerifiedOwner(userId)
-        && isValidId(userId)
-        && isValidId(companyId)
-        && existing().uid == request.auth.uid;
+      allow create, update, delete: if false;
     }
 
     // ==================== PLATFORM MASTER COLLECTIONS ====================
@@ -1428,31 +1405,7 @@ service cloud.firestore {
         && isValidNifId(normalizedNif)
         && (existing().ownerUid == request.auth.uid || isPlatformAdmin());
 
-      allow list: if false;
-
-      allow create: if isVerifiedUser()
-        && isValidNifId(normalizedNif)
-        && isValidCompanyNifRegistry(incoming(), normalizedNif)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)).data.normalizedNif == normalizedNif
-        && getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerUid == request.auth.uid;
-
-      allow update: if isVerifiedUser()
-        && isValidNifId(normalizedNif)
-        && isValidCompanyNifRegistry(incoming(), normalizedNif)
-        && existing().ownerUid == request.auth.uid
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().companyId == existing().companyId
-        && incoming().normalizedNif == existing().normalizedNif
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['shortName', 'updatedAt'])
-        );
-
-      allow delete: if false;
+      allow list, create, update, delete: if false;
     }
 
     // ==================== CLOUD INVITES (BACKEND-ONLY) ====================
@@ -1471,25 +1424,7 @@ service cloud.firestore {
       allow list: if isVerifiedUser()
         && (existing().ownerUid == request.auth.uid || isVerifiedPlatformAdminToken());
 
-      allow create: if isVerifiedUser()
-        && isValidId(companyId)
-        && isValidCompany(incoming(), companyId)
-        && incoming().ownerUid == request.auth.uid
-        && incoming().status == 'active'
-        && (
-          (incoming().planTier == 'FREE' && incoming().commercialActive == false)
-          || (
-            companyId == 'comp_jaimona'
-            && request.auth.token.email == 'jaimonacomercioeservicos@gmail.com'
-            && incoming().planTier == 'PROFISSIONAL'
-            && incoming().commercialActive == true
-          )
-        )
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/company_nifs/$(incoming().normalizedNif))
-        && getAfter(/databases/$(database)/documents/company_nifs/$(incoming().normalizedNif)).data.companyId == companyId
-        && existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
+      allow create: if false;
 
       allow update: if isVerifiedUser()
         && isValidId(companyId)
@@ -1545,25 +1480,11 @@ service cloud.firestore {
           && isValidCompanyMember(incoming(), companyId, memberId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (
-            // Bootstrap do proprietário no mesmo lote de criação da empresa
-            (
-              memberId == request.auth.uid
-              && incoming().uid == request.auth.uid
-              && incoming().companyOwnerUid == request.auth.uid
-              && incoming().role == 'owner'
-              && existsAfter(/databases/$(database)/documents/companies/$(companyId))
-              && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerUid == request.auth.uid
-            )
-            // Proprietário ou Administrador adiciona colaborador (não-owner) em fallback sem backend
-            || (
-              canSyncCompanyCloudData(companyId)
-              && isCompanyAdminOrOwner(companyId)
-              && incoming().companyOwnerUid == companyDocData(companyId).ownerUid
-              && incoming().role != 'owner'
-              && (incoming().role != 'admin' || isCompanyOwner(companyId))
-            )
-          );
+          && canSyncCompanyCloudData(companyId)
+          && isCompanyAdminOrOwner(companyId)
+          && incoming().companyOwnerUid == companyDocData(companyId).ownerUid
+          && incoming().role != 'owner'
+          && (incoming().role != 'admin' || isCompanyOwner(companyId));
 
         allow update: if isVerifiedUser()
           && isValidId(companyId)
@@ -1597,7 +1518,10 @@ service cloud.firestore {
                 'pinHash', 'pinUpdatedAtIso', 'updatedAt'
               ])
             )
-            || isPlatformAdmin()
+            || (
+              isPlatformAdmin()
+              && (incoming().role == existing().role || incoming().role != 'owner')
+            )
           );
 
         allow delete: if isVerifiedUser()
@@ -1748,6 +1672,12 @@ service cloud.firestore {
                 'locality', 'creditLimit', 'paymentTerms', 'hasCreditAccount', 'notes',
                 'documentRef', 'specialCreditNotes', 'changeHistory', 'updatedAt'
               ])
+              && (
+                existing().nif == '999999999'
+                || existing().nif == 'Consumidor Final'
+                || existing().nif == ''
+                || !incoming().diff(existing()).affectedKeys().hasAny(['nif', 'normalizedNif', 'foreignTaxId'])
+              )
             )
             || isPlatformAdmin()
           );

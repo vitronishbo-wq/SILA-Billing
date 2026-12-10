@@ -4,7 +4,6 @@ import {
   doc,
   getCountFromServer,
   getDoc,
-  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -23,6 +22,7 @@ import {
   AgtSeriesStatus,
 } from '../core/fiscalTypes';
 import { validateLogoDataUrl } from '../core/companyValidator';
+import { normalizeNif } from '../core/nifValidator';
 import {
   buildMasterProfileMap,
   hydrateProfileFromCloud,
@@ -32,10 +32,13 @@ import {
 import {
   appendSecurityAuditBackend,
   claimCompanyInvitesBackend,
+  createPlatformCompany,
   deleteCompanyMemberBackend,
   fetchCompanyWorkspaceBackend,
+  registerCompanyBackend,
   upsertCompanyMemberBackend,
   upsertCompanyRoleBackend,
+  upsertCustomerBackend,
   type AdminAuditEntry,
   type AdminCompanyDetails,
   type AdminCompanySummary,
@@ -139,6 +142,26 @@ const verifiedCloudCompaniesCache = new Set<string>();
  * Se outro proprietário já tiver registado o mesmo NIF no Firestore, a escrita falha atomicamente
  * pelas regras de segurança (1 NIF = 1 Empresa).
  */
+export class CloudRegistrationError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'CloudRegistrationError';
+    this.statusCode = statusCode;
+  }
+}
+
+export interface ConfirmOfficialRegistrationDeps {
+  getCurrentUser?: () => {
+    uid?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    providerData?: ReadonlyArray<{ providerId?: string | null }>;
+  } | null;
+  registerBackend?: typeof registerCompanyBackend;
+}
+
 export async function ensureCompanyRegisteredCloud(
   company: CompanyRecord,
   forceUpdate = false
@@ -157,17 +180,15 @@ export async function ensureCompanyRegisteredCloud(
   }
 
   const companyId = sanitizeId(company.id);
-  const normalizedNif = nifCheck.normalized;
   const companyRef = doc(db, 'companies', companyId);
-  const nifRef = doc(db, 'company_nifs', normalizedNif);
-  const memberRef = doc(db, 'companies', companyId, 'members', user.uid);
-  const userLinkRef = doc(db, 'users', user.uid, 'company_links', companyId);
 
   try {
     if (!company.id) return;
 
     const safeShortName =
-      (company.profile.shortName || company.profile.legalName || company.profile.nif || 'Empresa').trim().slice(0, 64) || 'Empresa';
+      (company.profile.shortName || company.profile.legalName || company.profile.nif || 'Empresa')
+        .trim()
+        .slice(0, 64) || 'Empresa';
     const safeLegalName =
       (company.profile.legalName || safeShortName).trim().slice(0, 160) || safeShortName;
     const safeCityCountry = (company.profile.cityCountry || 'Angola').trim().slice(0, 80) || 'Angola';
@@ -182,119 +203,15 @@ export async function ensureCompanyRegisteredCloud(
         return;
       }
 
-      const batch = writeBatch(db);
-
-      batch.set(nifRef, {
-        normalizedNif,
-        companyId,
-        ownerUid: user.uid,
-        shortName: safeShortName,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const resolvedOwnerEmail =
-        companyId === JAIMONA_COMPANY_ID
-          ? JAIMONA_OWNER_EMAIL
-          : (company.ownerEmail || user.email || '').slice(0, 120);
-
-      const isProtectedJaimona =
-        companyId === JAIMONA_COMPANY_ID && isJaimonaOwnerEmail(user.email);
-
-      const masterProfilePayload = buildMasterProfileMap(company.profile);
-
-      batch.set(companyRef, {
-        id: companyId,
-        normalizedNif,
-        ownerUid: user.uid,
-        ownerEmail: resolvedOwnerEmail,
-        legalName: safeLegalName,
-        shortName: safeShortName,
-        nif: company.profile.nif.slice(0, 32),
-        address: safeAddress,
-        cityCountry: safeCityCountry,
-        phone: (company.profile.phone || '').slice(0, 40),
-        email: (company.profile.email || '').slice(0, 120),
-        tagline: (company.profile.tagline || '').slice(0, 120),
-        masterProfile: masterProfilePayload,
-        status: 'active',
-        planTier: isProtectedJaimona ? 'PROFISSIONAL' : 'FREE',
-        commercialActive: isProtectedJaimona,
-        baseSequence: Math.max(0, Number(company.baseSequence) || 0),
-        allowManagerCancel: Boolean(company.allowManagerCancel),
-        termsAcceptedVersion: (
-          company.termsAcceptedVersion || VITRONIS_INSTITUTIONAL.termsVersion
-        ).slice(0, 32),
-        termsAcceptedAtIso: (
-          company.termsAcceptedAtIso ||
-          company.createdAtIso ||
-          new Date().toISOString()
-        ).slice(0, 40),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(memberRef, {
-        id: user.uid,
-        companyId,
-        companyOwnerUid: user.uid,
-        uid: user.uid,
-        email: (user.email || '').slice(0, 120),
-        emailLower: (user.email || '').trim().toLowerCase().slice(0, 120),
-        displayName: (user.displayName || user.email || 'Proprietário').slice(0, 120),
-        role: 'owner',
-        allowInvoiceCancel: true,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(userLinkRef, {
-        companyId,
-        uid: user.uid,
-        role: 'owner',
-        shortName: safeShortName,
-        nif: company.profile.nif.slice(0, 32),
-        normalizedNif,
-        updatedAt: serverTimestamp(),
-      });
-
-      await batch.commit();
+      // Criação e vinculação oficial na Cloud passam exclusivamente pela API Express autenticada
+      const backendRes = await registerCompanyBackend(company);
+      if (!backendRes.ok || (backendRes.statusCode !== 200 && backendRes.statusCode !== 201)) {
+        throw new CloudRegistrationError(
+          backendRes.error || 'Falha ao registar empresa via API Express.',
+          backendRes.statusCode || 500
+        );
+      }
     } else if (existingComp.data()?.ownerUid === user.uid) {
-      const [existingMember, existingLink] = await Promise.all([
-        getDoc(memberRef).catch(() => null),
-        getDoc(userLinkRef).catch(() => null),
-      ]);
-
-      if (!existingMember || !existingMember.exists()) {
-        await setDoc(memberRef, {
-          id: user.uid,
-          companyId,
-          companyOwnerUid: user.uid,
-          uid: user.uid,
-          email: (user.email || '').slice(0, 120),
-          emailLower: (user.email || '').trim().toLowerCase().slice(0, 120),
-          displayName: (user.displayName || user.email || 'Proprietário').slice(0, 120),
-          role: 'owner',
-          allowInvoiceCancel: true,
-          active: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => null);
-      }
-
-      if (!existingLink || !existingLink.exists()) {
-        await setDoc(userLinkRef, {
-          companyId,
-          uid: user.uid,
-          role: 'owner',
-          shortName: safeShortName,
-          nif: company.profile.nif.slice(0, 32),
-          normalizedNif,
-          updatedAt: serverTimestamp(),
-        }).catch(() => null);
-      }
-
       await updateDoc(companyRef, {
         legalName: safeLegalName,
         shortName: safeShortName,
@@ -310,76 +227,74 @@ export async function ensureCompanyRegisteredCloud(
     }
     verifiedCloudCompaniesCache.add(cacheKey);
   } catch (err) {
+    if (err instanceof CloudRegistrationError) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `companies/${companyId}`);
   }
 }
 
 /**
- * Confirma no servidor do Firestore que a empresa está oficialmente registada
- * e vinculada à conta Google verificada (anti-bypass: nunca aceita apenas cache local).
+ * Confirma no servidor Express (POST /api/companies/register) que a empresa está
+ * oficialmente registada no Firestore e vinculada à conta Google verificada.
+ * Sem fallback para escrita directa no Firestore via SDK cliente.
  */
 export async function confirmOfficialCompanyRegistrationCloud(
-  company: CompanyRecord
+  company: CompanyRecord,
+  deps: ConfirmOfficialRegistrationDeps = {}
 ): Promise<{ confirmedAtIso: string; ownerUid: string; ownerEmail: string }> {
-  const user = auth.currentUser;
+  const user = deps.getCurrentUser ? deps.getCurrentUser() : auth.currentUser;
   if (!user || !user.uid || !user.emailVerified) {
-    throw new Error(
-      'Inicie sessão com uma conta Google verificada para confirmar o registo oficial da empresa.'
+    throw new CloudRegistrationError(
+      'Inicie sessão com uma conta Google verificada para confirmar o registo oficial da empresa.',
+      401
+    );
+  }
+
+  if (
+    Array.isArray(user.providerData) &&
+    user.providerData.length > 0 &&
+    !user.providerData.some((p) => p?.providerId === 'google.com')
+  ) {
+    throw new CloudRegistrationError(
+      'Autenticação obrigatória com conta Google para confirmar o registo oficial da empresa.',
+      403
     );
   }
 
   const companyId = sanitizeId(company.id);
   if (!companyId) {
-    throw new Error('Identificador de empresa inválido para confirmação na Cloud.');
+    throw new CloudRegistrationError('Identificador de empresa inválido para confirmação na Cloud.', 400);
   }
 
-  await ensureCompanyRegisteredCloud(company, true);
+  const registerBackend = deps.registerBackend || registerCompanyBackend;
+  const backendRes = await registerBackend(company);
 
-  const companyRef = doc(db, 'companies', companyId);
-  const memberRef = doc(db, 'companies', companyId, 'members', user.uid);
-
-  const readServer = async (ref: ReturnType<typeof doc>) => {
-    try {
-      return await getDocFromServer(ref);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('failed to get document from server')) {
-        throw new Error(
-          'É necessária ligação à internet para confirmar o registo oficial da empresa no servidor.'
-        );
-      }
-      throw err;
-    }
-  };
-
-  const compSnap = await readServer(companyRef);
-  if (!compSnap || !compSnap.exists()) {
-    throw new Error(
-      'O registo da empresa não foi confirmado no Firestore. Verifique a ligação e tente novamente.'
+  if (
+    !backendRes.ok ||
+    (backendRes.statusCode !== 200 && backendRes.statusCode !== 201) ||
+    !backendRes.ownerUid
+  ) {
+    throw new CloudRegistrationError(
+      backendRes.error ||
+        'O registo da empresa não foi confirmado pela API oficial. Os dados locais foram preservados.',
+      backendRes.statusCode || 500
     );
   }
 
-  const cd = compSnap.data() || {};
-  const cloudOwnerUid = String(cd.ownerUid || '').trim();
-  const cloudOwnerEmail = String(cd.ownerEmail || user.email || '').trim();
-
-  if (cloudOwnerUid !== user.uid) {
-    const memberSnap = await readServer(memberRef).catch(() => null);
-    const md = memberSnap && memberSnap.exists() ? memberSnap.data() : null;
-    const isActiveMember = Boolean(
-      md && md.uid === user.uid && md.active !== false && md.status !== 'suspended'
+  if (backendRes.ownerUid !== user.uid) {
+    throw new CloudRegistrationError(
+      'Esta empresa já se encontra associada a outra conta Google no servidor.',
+      403
     );
-    if (!isActiveMember) {
-      throw new Error(
-        'Esta empresa já se encontra associada a outra conta Google no servidor.'
-      );
-    }
   }
+
+  verifiedCloudCompaniesCache.add(`${user.uid}:${companyId}`);
 
   return {
-    confirmedAtIso: new Date().toISOString(),
-    ownerUid: cloudOwnerUid || user.uid,
-    ownerEmail: cloudOwnerEmail || String(user.email || ''),
+    confirmedAtIso: backendRes.confirmedAtIso || new Date().toISOString(),
+    ownerUid: backendRes.ownerUid,
+    ownerEmail: backendRes.ownerEmail || String(user.email || ''),
   };
 }
 
@@ -777,11 +692,190 @@ export async function removeProductCloud(
   }
 }
 
-export async function upsertCustomerCloud(
+export class CustomerSyncError extends Error {
+  readonly code?: string;
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number, code?: string) {
+    super(message);
+    this.name = 'CustomerSyncError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export function doesCustomerFiscalIdentityChange(
+  existingData: Record<string, unknown> | null | undefined,
+  customer: Customer
+): boolean {
+  if (!existingData) return true;
+
+  const existingType = String(existingData.customerType || '').trim().toUpperCase();
+  const incomingType = String(customer.customerType || '').trim().toUpperCase();
+  if (existingType && incomingType && existingType !== incomingType) {
+    return true;
+  }
+
+  const existingCountry = String(existingData.countryCode || 'AO').trim().toUpperCase();
+  const incomingCountry = String(customer.countryCode || 'AO').trim().toUpperCase();
+  if (existingCountry !== incomingCountry) {
+    return true;
+  }
+
+  if (normalizeNif(existingData.nif) !== normalizeNif(customer.nif)) {
+    return true;
+  }
+
+  const existingNorm = String(existingData.normalizedNif || '').trim().toUpperCase();
+  const incomingNorm = String(customer.normalizedNif || '').trim().toUpperCase();
+  if (existingNorm !== incomingNorm) {
+    return true;
+  }
+
+  if (normalizeNif(existingData.foreignTaxId) !== normalizeNif(customer.foreignTaxId)) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface UpsertCustomerCloudDeps {
+  getAuthenticatedUser: () => { uid: string; email?: string | null; emailVerified?: boolean } | null;
+  getExistingDocs: (companyId: string, customerId: string) => Promise<{
+    exists: boolean;
+    data: Record<string, unknown> | undefined;
+    privExists: boolean;
+  }>;
+  callBackend: typeof upsertCustomerBackend;
+  commitSafeFallback: (params: {
+    companyId: string;
+    customerId: string;
+    ownerUid: string;
+    userUid: string;
+    userEmail?: string | null;
+    exists: boolean;
+    privExists: boolean;
+    publicFields: Record<string, unknown>;
+    privateFields: Record<string, unknown>;
+  }) => Promise<void>;
+}
+
+const defaultUpsertCustomerCloudDeps: UpsertCustomerCloudDeps = {
+  getAuthenticatedUser: () => auth.currentUser,
+  getExistingDocs: async (companyId, customerId) => {
+    const custRef = doc(db, 'companies', companyId, 'customers', customerId);
+    const privRef = doc(db, 'companies', companyId, 'customers', customerId, 'private', 'contact');
+    const [snap, privSnap] = await Promise.all([
+      getDoc(custRef),
+      getDoc(privRef).catch(() => null),
+    ]);
+    return {
+      exists: snap.exists(),
+      data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
+      privExists: Boolean(privSnap && privSnap.exists()),
+    };
+  },
+  callBackend: upsertCustomerBackend,
+  commitSafeFallback: async ({
+    companyId,
+    customerId,
+    ownerUid,
+    userUid,
+    userEmail,
+    exists,
+    privExists,
+    publicFields,
+    privateFields,
+  }) => {
+    const custRef = doc(db, 'companies', companyId, 'customers', customerId);
+    const privRef = doc(db, 'companies', companyId, 'customers', customerId, 'private', 'contact');
+    const batch = writeBatch(db);
+    if (!exists) {
+      batch.set(custRef, {
+        id: customerId,
+        companyId,
+        companyOwnerUid: ownerUid,
+        updatedByUid: userUid,
+        ...publicFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(custRef, {
+        updatedByUid: userUid,
+        ...publicFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (!privExists) {
+      batch.set(privRef, {
+        companyId,
+        companyOwnerUid: ownerUid,
+        updatedByUid: userUid,
+        ...privateFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(privRef, {
+        updatedByUid: userUid,
+        ...privateFields,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    if (companyId === JAIMONA_COMPANY_ID && ownerUid === userUid && isJaimonaOwnerEmail(userEmail)) {
+      const legCustRef = doc(db, 'users', userUid, 'customers', customerId);
+      const legPrivRef = doc(db, 'users', userUid, 'customers', customerId, 'private', 'contact');
+      const [legSnap, legPrivSnap] = await Promise.all([
+        getDoc(legCustRef),
+        getDoc(legPrivRef).catch(() => null),
+      ]);
+      const legBatch = writeBatch(db);
+      if (!legSnap.exists()) {
+        legBatch.set(legCustRef, {
+          id: customerId,
+          ownerId: userUid,
+          ...publicFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        legBatch.update(legCustRef, {
+          ...publicFields,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (!legPrivSnap || !legPrivSnap.exists()) {
+        legBatch.set(legPrivRef, {
+          ownerId: userUid,
+          ...privateFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        legBatch.update(legPrivRef, {
+          ...privateFields,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await legBatch.commit().catch(() => null);
+    }
+  },
+};
+
+export async function upsertCustomerCloudWithDeps(
   customer: Customer,
-  company?: CompanyRecord
+  company?: CompanyRecord,
+  options: {
+    isEdit?: boolean;
+    confirmedNifWarnings?: boolean;
+    requireWarningConfirmation?: boolean;
+  } = {},
+  deps: UpsertCustomerCloudDeps = defaultUpsertCustomerCloudDeps
 ): Promise<void> {
-  const user = auth.currentUser;
+  const user = deps.getAuthenticatedUser();
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
@@ -795,27 +889,72 @@ export async function upsertCustomerCloud(
   }
 
   const custPath = `companies/${companyId}/customers/${customerId}`;
-  const custRef = doc(db, 'companies', companyId, 'customers', customerId);
-  const privRef = doc(db, 'companies', companyId, 'customers', customerId, 'private', 'contact');
 
   try {
-    const [snap, privSnap] = await Promise.all([
-      getDoc(custRef),
-      getDoc(privRef).catch(() => null),
-    ]);
+    const existing = await deps.getExistingDocs(companyId, customerId);
+
+    const backendResult = await deps.callBackend(companyId, customer, {
+      isEdit: options.isEdit ?? existing.exists,
+      confirmedNifWarnings: Boolean(
+        options.confirmedNifWarnings ?? customer.confirmedNifWarnings
+      ),
+      requireWarningConfirmation: options.requireWarningConfirmation ?? true,
+    });
+    if (backendResult.ok && backendResult.persistedInFirestore) {
+      return;
+    }
+    if (
+      !backendResult.ok &&
+      (backendResult.statusCode === 400 ||
+        backendResult.statusCode === 403 ||
+        backendResult.statusCode === 409)
+    ) {
+      throw new CustomerSyncError(
+        backendResult.error || 'Alteração de cliente rejeitada pelo servidor.',
+        backendResult.statusCode,
+        backendResult.code
+      );
+    }
+
+    const fiscalIdentityChanged =
+      !existing.exists || doesCustomerFiscalIdentityChange(existing.data, customer);
+
+    if (!backendResult.ok) {
+      const isTransientBackendFailure =
+        backendResult.statusCode === 0 ||
+        backendResult.statusCode === 500 ||
+        backendResult.statusCode === 502 ||
+        backendResult.statusCode === 503 ||
+        backendResult.statusCode === 504;
+
+      if (!isTransientBackendFailure || fiscalIdentityChanged) {
+        throw new CustomerSyncError(
+          backendResult.error ||
+            'Servidor fiscal indisponível. A alteração permanece pendente localmente até validação segura.',
+          backendResult.statusCode || 503,
+          backendResult.code || 'BACKEND_UNAVAILABLE'
+        );
+      }
+    }
+
     const creditLimitVal =
       typeof customer.creditLimit === 'number' && Number.isFinite(customer.creditLimit)
         ? Math.min(999999999, Math.max(0, customer.creditLimit))
         : 0;
-    const customerPublicFields = {
+    const customerFiscalFields = backendResult.ok
+      ? {
+          ...(customer.customerType ? { customerType: customer.customerType } : {}),
+          nif: (customer.nif || '').slice(0, 32),
+          ...(customer.normalizedNif ? { normalizedNif: customer.normalizedNif.slice(0, 48) } : {}),
+          ...(customer.countryCode ? { countryCode: customer.countryCode.slice(0, 8) } : {}),
+          ...(customer.foreignTaxId ? { foreignTaxId: customer.foreignTaxId.slice(0, 40) } : {}),
+        }
+      : {};
+    const customerPublicFields: Record<string, unknown> = {
       ...(customer.internalCode ? { internalCode: customer.internalCode.slice(0, 24) } : {}),
-      ...(customer.customerType ? { customerType: customer.customerType } : {}),
+      ...customerFiscalFields,
       active: customer.active !== false,
       name: customer.name.slice(0, 160),
-      nif: (customer.nif || '').slice(0, 32),
-      ...(customer.normalizedNif ? { normalizedNif: customer.normalizedNif.slice(0, 48) } : {}),
-      ...(customer.countryCode ? { countryCode: customer.countryCode.slice(0, 8) } : {}),
-      ...(customer.foreignTaxId ? { foreignTaxId: customer.foreignTaxId.slice(0, 40) } : {}),
       ...(customer.province ? { province: customer.province.slice(0, 80) } : {}),
       ...(customer.municipality ? { municipality: customer.municipality.slice(0, 80) } : {}),
       locality: (customer.locality || '').slice(0, 160),
@@ -836,7 +975,7 @@ export async function upsertCustomerCloud(
         : {}),
     };
 
-    const customerPrivateFields = {
+    const customerPrivateFields: Record<string, unknown> = {
       phone: (customer.phone || '').slice(0, 40),
       ...(customer.email ? { email: customer.email.slice(0, 120) } : {}),
       address: (customer.address || '').slice(0, 200),
@@ -846,82 +985,35 @@ export async function upsertCustomerCloud(
       ...(customer.representativePhone ? { representativePhone: customer.representativePhone.slice(0, 40) } : {}),
     };
 
-    const batch = writeBatch(db);
-    if (!snap.exists()) {
-      batch.set(custRef, {
-        id: customerId,
-        companyId,
-        companyOwnerUid: ownerUid,
-        updatedByUid: user.uid,
-        ...customerPublicFields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(custRef, {
-        updatedByUid: user.uid,
-        ...customerPublicFields,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    if (!privSnap || !privSnap.exists()) {
-      batch.set(privRef, {
-        companyId,
-        companyOwnerUid: ownerUid,
-        updatedByUid: user.uid,
-        ...customerPrivateFields,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(privRef, {
-        updatedByUid: user.uid,
-        ...customerPrivateFields,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-
-    if (companyId === JAIMONA_COMPANY_ID && ownerUid === user.uid && isJaimonaOwnerEmail(user.email)) {
-      const legCustRef = doc(db, 'users', user.uid, 'customers', customerId);
-      const legPrivRef = doc(db, 'users', user.uid, 'customers', customerId, 'private', 'contact');
-      const [legSnap, legPrivSnap] = await Promise.all([
-        getDoc(legCustRef),
-        getDoc(legPrivRef).catch(() => null),
-      ]);
-      const legBatch = writeBatch(db);
-      if (!legSnap.exists()) {
-        legBatch.set(legCustRef, {
-          id: customerId,
-          ownerId: user.uid,
-          ...customerPublicFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        legBatch.update(legCustRef, {
-          ...customerPublicFields,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      if (!legPrivSnap || !legPrivSnap.exists()) {
-        legBatch.set(legPrivRef, {
-          ownerId: user.uid,
-          ...customerPrivateFields,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        legBatch.update(legPrivRef, {
-          ...customerPrivateFields,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await legBatch.commit().catch(() => null);
-    }
+    await deps.commitSafeFallback({
+      companyId,
+      customerId,
+      ownerUid,
+      userUid: user.uid,
+      userEmail: user.email,
+      exists: existing.exists,
+      privExists: existing.privExists,
+      publicFields: customerPublicFields,
+      privateFields: customerPrivateFields,
+    });
   } catch (err) {
+    if (err instanceof CustomerSyncError) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, custPath);
   }
+}
+
+export async function upsertCustomerCloud(
+  customer: Customer,
+  company?: CompanyRecord,
+  options: {
+    isEdit?: boolean;
+    confirmedNifWarnings?: boolean;
+    requireWarningConfirmation?: boolean;
+  } = {}
+): Promise<void> {
+  return upsertCustomerCloudWithDeps(customer, company, options);
 }
 
 export async function removeCustomerCloud(
@@ -2904,8 +2996,6 @@ export async function pullOwnedCompaniesFromCloud(): Promise<CompanyRecord[]> {
       const ld = linkDoc.data();
       const compId = sanitizeId(ld.companyId || linkDoc.id);
       if (compId === JAIMONA_COMPANY_ID && !isJaimonaOwnerEmail(user.email)) {
-        // Remove vínculo legado obsoleto gravado antes do desacoplamento multi-tenant
-        await deleteDoc(doc(db, linksPath, linkDoc.id)).catch(() => null);
         continue;
       }
       const compSnap = await getDoc(doc(db, 'companies', compId)).catch(() => null);
@@ -3492,130 +3582,8 @@ export async function createPlatformCompanyClient(payload: {
   taxRegime?: 'GERAL' | 'SIMPLIFICADO' | 'EXCLUSAO';
   planTier?: PlanTier;
   status?: CompanyOperationalStatus;
-}): Promise<{ ok: boolean; companyId?: string; error?: string }> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified || !isPlatformAdminEmail(user.email)) {
-    return { ok: false, error: 'Acesso restrito ao Administrador Global.' };
-  }
-
-  const nifCheck = validateCompanyNif(payload.nif);
-  if (!nifCheck.valid) {
-    return { ok: false, error: nifCheck.error || 'NIF inválido.' };
-  }
-
-  const shortName = (payload.shortName || payload.legalName || '').trim().slice(0, 64);
-  const legalName = (payload.legalName || shortName).trim().slice(0, 160) || shortName;
-  const cityCountry = (payload.cityCountry || 'Angola').trim().slice(0, 80) || 'Angola';
-  const ownerEmail = (payload.ownerEmail || user.email || '').trim().toLowerCase().slice(0, 120);
-  const taxRegime =
-    payload.taxRegime === 'GERAL' || payload.taxRegime === 'SIMPLIFICADO' || payload.taxRegime === 'EXCLUSAO'
-      ? payload.taxRegime
-      : null;
-  const planTier = payload.planTier && VALID_ADMIN_PLANS.has(payload.planTier) ? payload.planTier : 'FREE';
-  const status = payload.status && VALID_ADMIN_STATUSES.has(payload.status) ? payload.status : 'active';
-  if (!shortName || !ownerEmail || !taxRegime) {
-    return { ok: false, error: 'Preencha Nome Curto, NIF válido, E-mail do proprietário e Regime de IVA.' };
-  }
-
-  const companyId = sanitizeId(
-    `comp_${nifCheck.normalized.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`
-  );
-
-  try {
-    const batch = writeBatch(db);
-    const companyRef = doc(db, 'companies', companyId);
-    const nifRef = doc(db, 'company_nifs', nifCheck.normalized);
-    const memberRef = doc(db, 'companies', companyId, 'members', user.uid);
-    const userLinkRef = doc(db, 'users', user.uid, 'company_links', companyId);
-
-    batch.set(nifRef, {
-      normalizedNif: nifCheck.normalized,
-      companyId,
-      ownerUid: user.uid,
-      shortName,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(companyRef, {
-      id: companyId,
-      normalizedNif: nifCheck.normalized,
-      ownerUid: user.uid,
-      ownerEmail,
-      legalName,
-      shortName,
-      nif: payload.nif.trim().slice(0, 32),
-      address: cityCountry,
-      cityCountry,
-      phone: '',
-      email: ownerEmail,
-      tagline: 'Obrigado pela preferência',
-      masterProfile: {
-        taxRegime,
-        agtEnvironment: 'SIMULACAO',
-      },
-      status: 'active',
-      planTier: 'FREE',
-      commercialActive: false,
-      baseSequence: 1,
-      allowManagerCancel: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(memberRef, {
-      id: user.uid,
-      companyId,
-      companyOwnerUid: user.uid,
-      uid: user.uid,
-      email: (user.email || '').slice(0, 120),
-      emailLower: (user.email || '').trim().toLowerCase().slice(0, 120),
-      displayName: (user.displayName || user.email || 'Admin Master').slice(0, 120),
-      role: 'owner',
-      allowInvoiceCancel: true,
-      active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(userLinkRef, {
-      companyId,
-      uid: user.uid,
-      role: 'owner',
-      shortName,
-      nif: payload.nif.trim().slice(0, 32),
-      normalizedNif: nifCheck.normalized,
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-
-    if (planTier !== 'FREE' || status !== 'active') {
-      await updateDoc(companyRef, {
-        status,
-        planTier,
-        commercialActive: planTier !== 'FREE',
-        updatedAt: serverTimestamp(),
-      }).catch(() => null);
-    }
-
-    await writePlatformAuditLogClient({
-      companyId,
-      companyName: shortName,
-      action: 'ADMIN_COMPANY_CREATE',
-      details: `Nova empresa registada: ${shortName} (NIF: ${payload.nif.trim()}, Plano: ${planTier})`,
-    });
-
-    return { ok: true, companyId };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível criar a empresa (verifique se o NIF já existe).',
-    };
-  }
+}): Promise<{ ok: boolean; companyId?: string; persistedInFirestore?: boolean; error?: string }> {
+  return createPlatformCompany(payload);
 }
 
 export async function logPlatformSupportAccessClient(

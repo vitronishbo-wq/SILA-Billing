@@ -44,6 +44,12 @@ import {
   validateCustomerForInvoiceEmission,
 } from '../src/core/customerValidator';
 import {
+  customerHasSignedFiscalDocuments,
+  isGenericFinalConsumerNifValue,
+  validateNif,
+  type ValidateNifResult,
+} from '../src/core/nifValidator';
+import {
   processProductPhoto,
   type ProductPhotoFitMode,
   type ProductPhotoMimeType,
@@ -205,7 +211,6 @@ import {
   fetchSecurityAuditsBackend,
   logPlatformSupportAccess,
   PlatformUserSummary,
-  registerCompanyBackend,
   requestEnsureAuthDomains,
   submitInvoiceAudit,
   SystemStatusResponse,
@@ -262,9 +267,6 @@ const createCashMovementCloud = (
 const createInvoiceCloud = (
   ...args: Parameters<CloudSyncModule['createInvoiceCloud']>
 ) => loadCloudSync().then((m) => m.createInvoiceCloud(...args));
-const createPlatformCompanyClient = (
-  ...args: Parameters<CloudSyncModule['createPlatformCompanyClient']>
-) => loadCloudSync().then((m) => m.createPlatformCompanyClient(...args));
 const createStockMovementCloud = (
   ...args: Parameters<CloudSyncModule['createStockMovementCloud']>
 ) => loadCloudSync().then((m) => m.createStockMovementCloud(...args));
@@ -722,6 +724,7 @@ export class SilaBillingApp {
     foreignTaxId: '',
   };
   private quickCustomerError: string | null = null;
+  private customerNifWarningConfirmed = false;
   private dbBootError: string | null = null;
 
   // Estado Compras e Fornecedores (Módulo 6)
@@ -6464,6 +6467,7 @@ export class SilaBillingApp {
         if (!this.hasPerm('customers_create') && !this.hasPerm('customers_manage')) return;
         if (this.blockActionForExpiredTrial()) return;
         this.quickCustomerError = null;
+        this.customerNifWarningConfirmed = false;
         this.showCustomerAdvancedFields = false;
         this.editingCustomer = null;
         this.editingCustomerCreditLimitInput = '';
@@ -6489,6 +6493,7 @@ export class SilaBillingApp {
         const cust = this.customers.find((c) => c.id === custId);
         if (cust && cust.id !== directCustId) {
           this.quickCustomerError = null;
+          this.customerNifWarningConfirmed = false;
           this.showCustomerAdvancedFields = false;
           this.mobileCustomerModalMode = 'FULL';
           this.editingCustomer = {
@@ -6519,6 +6524,7 @@ export class SilaBillingApp {
           this.quickCustomerDraft.customerType = nextType;
           this.quickCustomerDraft.countryCode = nextType === 'ESTRANGEIRO' ? 'PT' : 'AO';
           this.quickCustomerError = null;
+          this.customerNifWarningConfirmed = false;
           this.render();
         }
         break;
@@ -6533,6 +6539,7 @@ export class SilaBillingApp {
           this.quickCustomerDraft.customerType = nextType;
           this.quickCustomerDraft.countryCode = nextType === 'ESTRANGEIRO' ? 'PT' : 'AO';
           this.quickCustomerError = null;
+          this.customerNifWarningConfirmed = false;
           this.render();
         }
         break;
@@ -6748,6 +6755,7 @@ export class SilaBillingApp {
         this.showQuickProductForm = false;
         this.editingMobileProduct = null;
         this.showQuickCustomerForm = false;
+        this.customerNifWarningConfirmed = false;
         this.showMobileQuickCompanyModal = false;
         this.showMobileCustomerPicker = false;
         this.companyMasterDraftProfile = null;
@@ -7129,39 +7137,19 @@ export class SilaBillingApp {
 
         this.masterAdminLoading = true;
         this.render();
-        let createRes: { ok: boolean; companyId?: string; persistedInFirestore?: boolean; error?: string } =
-          await createPlatformCompany({
-            shortName,
-            legalName,
-            nif,
-            cityCountry,
-            ownerEmail,
-            taxRegime,
-            planTier,
-            status: 'active',
-          });
-        if (
-          (!createRes.ok || createRes.persistedInFirestore === false) &&
-          this.user &&
-          isPlatformAdminEmail(this.user.email)
-        ) {
-          const clientCreate = await createPlatformCompanyClient({
-            shortName,
-            legalName,
-            nif,
-            cityCountry,
-            ownerEmail,
-            taxRegime,
-            planTier,
-            status: 'active',
-          });
-          if (clientCreate.ok || !createRes.ok) {
-            createRes = clientCreate;
-          }
-        }
+        const createRes = await createPlatformCompany({
+          shortName,
+          legalName,
+          nif,
+          cityCountry,
+          ownerEmail,
+          taxRegime,
+          planTier,
+          status: 'active',
+        });
         this.masterAdminLoading = false;
         if (!createRes.ok) {
-          this.masterAdminError = createRes.error || 'Erro ao registar nova empresa.';
+          this.masterAdminError = createRes.error || 'Erro ao registar nova empresa na Cloud.';
         } else {
           this.masterAdminError = null;
           this.showAdminNewCompanyModal = false;
@@ -7600,6 +7588,7 @@ export class SilaBillingApp {
         if (!this.showQuickCustomerForm && this.blockActionForExpiredTrial()) return;
         this.showQuickCustomerForm = !this.showQuickCustomerForm;
         this.quickCustomerError = null;
+        this.customerNifWarningConfirmed = false;
         if (this.showQuickCustomerForm) {
           this.showCustomerPicker = false;
           this.quickCustomerDraft = {
@@ -8275,6 +8264,7 @@ export class SilaBillingApp {
         const rand = Math.random().toString(36).slice(2, 6);
         this.isNewCustomer = true;
         this.customerFormError = null;
+        this.customerNifWarningConfirmed = false;
         this.customerSavedNotice = null;
         this.showCustomerAdvancedFields = false;
         this.editingCustomerCreditLimitInput = '';
@@ -8311,6 +8301,7 @@ export class SilaBillingApp {
         if (cust) {
           this.isNewCustomer = false;
           this.customerFormError = null;
+          this.customerNifWarningConfirmed = false;
           this.customerSavedNotice = null;
           this.showCustomerAdvancedFields = false;
           this.editingCustomer = {
@@ -8335,6 +8326,7 @@ export class SilaBillingApp {
         this.isNewCustomer = false;
         this.showCustomerAdvancedFields = false;
         this.customerFormError = null;
+        this.customerNifWarningConfirmed = false;
         this.render();
         break;
       }
@@ -10693,6 +10685,7 @@ export class SilaBillingApp {
       companyId: this.activeCompany.id,
       existingCustomers: this.customers,
       duplicateMode: this.quickCustomerDuplicateMode,
+      invoices: this.invoices,
     });
     this.quickCustomerPreviewPage = 1;
   }
@@ -10864,17 +10857,32 @@ export class SilaBillingApp {
         void (async () => {
           for (const c of applied.toSave) {
             try {
-              await upsertCustomerCloud(c, this.activeCompany);
+              await upsertCustomerCloud(c, this.activeCompany, {
+                confirmedNifWarnings: Boolean(c.confirmedNifWarnings),
+                requireWarningConfirmation: true,
+              });
+              const syncedCust: Customer = { ...c, synced: true, syncState: 'synced', syncError: undefined };
+              await localDb.saveCustomer(syncedCust, this.activeCompany.id);
+              this.customers = this.customers.map((existing) =>
+                existing.id === syncedCust.id ? syncedCust : existing
+              );
               await this.markSyncMutationSuccess('customer', c.id);
             } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Erro ao sincronizar cliente importado.';
+              const failedCust: Customer = { ...c, synced: false, syncState: 'error', syncError: msg };
+              await localDb.saveCustomer(failedCust, this.activeCompany.id).catch(() => null);
+              this.customers = this.customers.map((existing) =>
+                existing.id === failedCust.id ? failedCust : existing
+              );
               await this.markSyncMutationError(
                 'customer',
                 c.id,
-                err instanceof Error ? err.message : 'Erro ao sincronizar cliente importado.',
+                msg,
                 c.name
               );
             }
           }
+          this.render();
         })();
       }
     } catch (err) {
@@ -11562,8 +11570,14 @@ export class SilaBillingApp {
       const inputName = el.name;
       if (this.editingCustomer) {
         if (inputName === 'name') this.editingCustomer.name = el.value;
-        else if (inputName === 'nif') this.editingCustomer.nif = el.value;
-        else if (inputName === 'foreignTaxId') this.editingCustomer.foreignTaxId = el.value;
+        else if (inputName === 'nif') {
+          this.editingCustomer.nif = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
+        else if (inputName === 'foreignTaxId') {
+          this.editingCustomer.foreignTaxId = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
         else if (inputName === 'phone') this.editingCustomer.phone = el.value;
         else if (inputName === 'email') this.editingCustomer.email = el.value;
         else if (inputName === 'province') this.editingCustomer.province = el.value;
@@ -11584,8 +11598,14 @@ export class SilaBillingApp {
         }
       } else {
         if (inputName === 'name') this.quickCustomerDraft.name = el.value;
-        else if (inputName === 'nif') this.quickCustomerDraft.nif = el.value;
-        else if (inputName === 'foreignTaxId') this.quickCustomerDraft.foreignTaxId = el.value;
+        else if (inputName === 'nif') {
+          this.quickCustomerDraft.nif = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
+        else if (inputName === 'foreignTaxId') {
+          this.quickCustomerDraft.foreignTaxId = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
         else if (inputName === 'phone') this.quickCustomerDraft.phone = el.value;
         else if (inputName === 'address') this.quickCustomerDraft.address = el.value;
         else if (inputName === 'locality') this.quickCustomerDraft.locality = el.value;
@@ -11675,8 +11695,14 @@ export class SilaBillingApp {
         if (inputName === 'stockQty') this.quickStockAdjustInput = el.value;
       } else if (fName === 'customer-form' && this.editingCustomer) {
         if (inputName === 'name') this.editingCustomer.name = el.value;
-        else if (inputName === 'nif') this.editingCustomer.nif = el.value;
-        else if (inputName === 'foreignTaxId') this.editingCustomer.foreignTaxId = el.value;
+        else if (inputName === 'nif') {
+          this.editingCustomer.nif = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
+        else if (inputName === 'foreignTaxId') {
+          this.editingCustomer.foreignTaxId = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
         else if (inputName === 'phone') this.editingCustomer.phone = el.value;
         else if (inputName === 'email') this.editingCustomer.email = el.value;
         else if (inputName === 'province') this.editingCustomer.province = el.value;
@@ -11697,8 +11723,14 @@ export class SilaBillingApp {
         }
       } else if (fName === 'pos-quick-customer-form') {
         if (inputName === 'name') this.quickCustomerDraft.name = el.value;
-        else if (inputName === 'nif') this.quickCustomerDraft.nif = el.value;
-        else if (inputName === 'foreignTaxId') this.quickCustomerDraft.foreignTaxId = el.value;
+        else if (inputName === 'nif') {
+          this.quickCustomerDraft.nif = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
+        else if (inputName === 'foreignTaxId') {
+          this.quickCustomerDraft.foreignTaxId = el.value;
+          this.customerNifWarningConfirmed = false;
+        }
         else if (inputName === 'phone') this.quickCustomerDraft.phone = el.value;
         else if (inputName === 'address') this.quickCustomerDraft.address = el.value;
         else if (inputName === 'locality') this.quickCustomerDraft.locality = el.value;
@@ -12381,10 +12413,19 @@ export class SilaBillingApp {
       }
     }
     if (el && (el.closest('form[data-form="customer-form"]') || el.closest('#mobile-quick-customer-form'))) {
+      if (el.name === 'confirmNifWarning') {
+        this.customerNifWarningConfirmed = (el as HTMLInputElement).checked;
+        return;
+      }
+      if (el.name === 'nif') {
+        this.render();
+        return;
+      }
       if (this.editingCustomer) {
         if (el.name === 'customerType') {
           const nextType = el.value as CustomerType;
           this.editingCustomer.customerType = nextType;
+          this.customerNifWarningConfirmed = false;
           if (nextType === 'ESTRANGEIRO' && (!this.editingCustomer.countryCode || this.editingCustomer.countryCode === 'AO')) {
             this.editingCustomer.countryCode = 'PT';
           } else if (nextType !== 'ESTRANGEIRO') {
@@ -12406,6 +12447,7 @@ export class SilaBillingApp {
         if (el.name === 'customerType') {
           this.quickCustomerDraft.customerType = el.value as CustomerType;
           this.quickCustomerDraft.countryCode = el.value === 'ESTRANGEIRO' ? 'PT' : 'AO';
+          this.customerNifWarningConfirmed = false;
           this.render();
           return;
         } else if (el.name === 'countryCode') {
@@ -12414,9 +12456,19 @@ export class SilaBillingApp {
         }
       }
     }
-    if (el && el.closest('form[data-form="pos-quick-customer-form"]') && el.name === 'countryCode') {
-      this.quickCustomerDraft.countryCode = el.value;
-      return;
+    if (el && el.closest('form[data-form="pos-quick-customer-form"]')) {
+      if (el.name === 'confirmNifWarning') {
+        this.customerNifWarningConfirmed = (el as HTMLInputElement).checked;
+        return;
+      }
+      if (el.name === 'nif') {
+        this.render();
+        return;
+      }
+      if (el.name === 'countryCode') {
+        this.quickCustomerDraft.countryCode = el.value;
+        return;
+      }
     }
     const field = el.dataset.field;
     const id = el.dataset.id || '';
@@ -13154,6 +13206,12 @@ export class SilaBillingApp {
         return;
       }
 
+      const hasSignedDocs = Boolean(
+        existingMatch &&
+          customerHasSignedFiscalDocuments(existingMatch.id, this.invoices, {
+            companyId: this.activeCompany.id,
+          })
+      );
       const validation = validateAndBuildCustomer(draft, {
         companyId: this.activeCompany.id,
         existingCustomers: this.customers,
@@ -13161,6 +13219,9 @@ export class SilaBillingApp {
         defaultLocality: defaultLoc,
         actorLabel: this.operator || this.user?.email || 'Mobile',
         isQuickPosMode: this.mobileCustomerModalMode === 'QUICK',
+        hasSignedFiscalDocuments: hasSignedDocs,
+        confirmedNifWarnings: Boolean(draft.confirmedNifWarnings || this.customerNifWarningConfirmed),
+        requireWarningConfirmation: true,
       });
 
       if (!validation.ok || !validation.customer) {
@@ -13181,6 +13242,65 @@ export class SilaBillingApp {
         this.selectedCustomerId = savedCust.id;
       }
       this.selectedCustomerDetailId = savedCust.id;
+
+      if (this.user && this.isOnline && canCompanySyncCloudData(this.activeCompany)) {
+        try {
+          await ensureCompanyRegisteredCloud(this.activeCompany);
+          await upsertCustomerCloud(savedCust, this.activeCompany, {
+            isEdit: isEditingExisting,
+            confirmedNifWarnings: Boolean(
+              draft.confirmedNifWarnings || savedCust.confirmedNifWarnings
+            ),
+            requireWarningConfirmation: true,
+          });
+          const syncedCust: Customer = { ...savedCust, synced: true, syncState: 'synced', syncError: undefined };
+          await localDb.saveCustomer(syncedCust, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === syncedCust.id ? syncedCust : c));
+          await this.markSyncMutationSuccess('customer', syncedCust.id);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erro ao sincronizar cliente.';
+          const code = (err as { code?: string })?.code;
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          const erroredCust: Customer = { ...savedCust, synced: false, syncState: 'error', syncError: msg };
+          await localDb.saveCustomer(erroredCust, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === erroredCust.id ? erroredCust : c));
+          await this.markSyncMutationError('customer', savedCust.id, msg, savedCust.name);
+
+          const isCloudRejection =
+            statusCode === 400 ||
+            statusCode === 403 ||
+            statusCode === 409 ||
+            code === 'CUSTOMER_NIF_IMMUTABLE' ||
+            code === 'CUSTOMER_DUPLICATE_NIF' ||
+            code === 'INVALID_CUSTOMER_NIF';
+          if (isCloudRejection) {
+            this.quickCustomerError = msg;
+            if (this.mobileCustomerModalMode === 'FULL') {
+              this.editingCustomer = { ...erroredCust };
+              this.editingCustomerCreditLimitInput =
+                erroredCust.creditLimit && erroredCust.creditLimit > 0
+                  ? String(erroredCust.creditLimit)
+                  : '';
+            }
+            this.quickCustomerDraft = {
+              name: draft.name,
+              nif: draft.nif,
+              phone: draft.phone,
+              address: draft.address,
+              locality: draft.locality || defaultLoc,
+              customerType: draft.customerType,
+              countryCode: draft.countryCode,
+              foreignTaxId: draft.foreignTaxId,
+            };
+            this.customerNifWarningConfirmed = Boolean(draft.confirmedNifWarnings);
+            this.showQuickCustomerForm = true;
+            this.render();
+            return;
+          }
+        }
+      }
+
+      this.customerNifWarningConfirmed = false;
       this.editingCustomer = null;
       this.editingCustomerCreditLimitInput = '';
       this.showCustomerAdvancedFields = false;
@@ -13196,25 +13316,6 @@ export class SilaBillingApp {
         foreignTaxId: '',
       };
       this.render();
-
-      if (this.user && this.isOnline && canCompanySyncCloudData(this.activeCompany)) {
-        try {
-          await ensureCompanyRegisteredCloud(this.activeCompany);
-          await upsertCustomerCloud(savedCust, this.activeCompany);
-          const syncedCust: Customer = { ...savedCust, synced: true, syncState: 'synced' };
-          await localDb.saveCustomer(syncedCust, this.activeCompany.id);
-          this.customers = this.customers.map((c) => (c.id === syncedCust.id ? syncedCust : c));
-          await this.markSyncMutationSuccess('customer', syncedCust.id);
-          this.render();
-        } catch (err) {
-          await this.markSyncMutationError(
-            'customer',
-            savedCust.id,
-            err instanceof Error ? err.message : 'Erro ao sincronizar cliente.',
-            savedCust.name
-          );
-        }
-      }
       return;
     }
 
@@ -13301,26 +13402,13 @@ export class SilaBillingApp {
         });
 
         if (this.user && this.isOnline) {
-          const backendRes = await registerCompanyBackend(createdCompany);
-          if (
-            !backendRes.ok &&
-            (backendRes.statusCode === 409 ||
-              backendRes.statusCode === 429 ||
-              backendRes.statusCode === 400)
-          ) {
-            await localDb.deleteCompanyRollback(createdCompany.id);
-            throw new Error(
-              backendRes.error || 'Este NIF já se encontra registado noutra empresa no sistema.'
-            );
-          }
-
           try {
             const regConfirm = await confirmOfficialCompanyRegistrationCloud(createdCompany);
             const verifiedGoogle = hasVerifiedGoogleSession(this.user);
             const syncedComp: CompanyRecord = {
               ...createdCompany,
-              ownerUid: createdCompany.ownerUid || this.user.uid,
-              ownerEmail: createdCompany.ownerEmail || this.user.email || undefined,
+              ownerUid: regConfirm.ownerUid || this.user.uid,
+              ownerEmail: createdCompany.ownerEmail || regConfirm.ownerEmail || this.user.email || undefined,
               syncState: 'synced',
               synced: true,
               syncError: undefined,
@@ -13344,7 +13432,14 @@ export class SilaBillingApp {
           } catch (cloudErr) {
             const errMsg =
               cloudErr instanceof Error ? cloudErr.message : 'Falha ao registar empresa na Cloud.';
-            if (/NIF|já se encontra registado|conflito/i.test(errMsg)) {
+            const statusCode = Number((cloudErr as { statusCode?: number })?.statusCode || 0);
+            if (
+              statusCode === 400 ||
+              statusCode === 403 ||
+              statusCode === 409 ||
+              statusCode === 429 ||
+              /NIF|já se encontra registado|conflito/i.test(errMsg)
+            ) {
               await localDb.deleteCompanyRollback(createdCompany.id);
               throw cloudErr;
             }
@@ -13448,26 +13543,13 @@ export class SilaBillingApp {
         });
 
         if (this.user && this.isOnline) {
-          const backendRes = await registerCompanyBackend(createdCompany);
-          if (
-            !backendRes.ok &&
-            (backendRes.statusCode === 409 ||
-              backendRes.statusCode === 429 ||
-              backendRes.statusCode === 400)
-          ) {
-            await localDb.deleteCompanyRollback(createdCompany.id);
-            throw new Error(
-              backendRes.error || 'Este NIF já se encontra registado noutra empresa no sistema.'
-            );
-          }
-
           try {
             const regConfirm = await confirmOfficialCompanyRegistrationCloud(createdCompany);
             const verifiedGoogle = hasVerifiedGoogleSession(this.user);
             const syncedComp: CompanyRecord = {
               ...createdCompany,
-              ownerUid: createdCompany.ownerUid || this.user.uid,
-              ownerEmail: createdCompany.ownerEmail || this.user.email || undefined,
+              ownerUid: regConfirm.ownerUid || this.user.uid,
+              ownerEmail: createdCompany.ownerEmail || regConfirm.ownerEmail || this.user.email || undefined,
               syncState: 'synced',
               synced: true,
               syncError: undefined,
@@ -13487,13 +13569,29 @@ export class SilaBillingApp {
                 confirmedAtIso: regConfirm.confirmedAtIso,
               });
             }
+            this.syncMessage = null;
           } catch (cloudErr) {
             const errMsg =
               cloudErr instanceof Error ? cloudErr.message : 'Falha ao registar empresa na Cloud.';
-            if (/NIF|já se encontra registado|conflito/i.test(errMsg)) {
+            const statusCode = Number((cloudErr as { statusCode?: number })?.statusCode || 0);
+            if (
+              statusCode === 400 ||
+              statusCode === 403 ||
+              statusCode === 409 ||
+              statusCode === 429 ||
+              /NIF|já se encontra registado|conflito/i.test(errMsg)
+            ) {
               await localDb.deleteCompanyRollback(createdCompany.id);
               throw cloudErr;
             }
+            const errComp: CompanyRecord = {
+              ...createdCompany,
+              syncState: 'error',
+              synced: false,
+              syncError: errMsg,
+            };
+            await localDb.saveCompany(errComp);
+            this.syncMessage = `Empresa guardada localmente, mas pendente na Cloud: ${errMsg}`;
           }
         }
 
@@ -14845,36 +14943,52 @@ export class SilaBillingApp {
         return;
       }
       this.quickCustomerError = null;
-      const name = String(fd.get('name') || this.quickCustomerDraft.name || '').trim();
-      const nif = String(fd.get('nif') || this.quickCustomerDraft.nif || '').trim() || 'Consumidor Final';
-      const phone = String(fd.get('phone') || this.quickCustomerDraft.phone || '').trim();
       const defaultLoc = this.activeCompany.profile.cityCountry || 'Angola';
-      const locality =
-        String(fd.get('locality') || this.quickCustomerDraft.locality || '').trim() || defaultLoc;
-      const address =
-        String(fd.get('address') || this.quickCustomerDraft.address || '').trim() || locality;
+      const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
+      const { draft, rawCreditLimitInvalid } = extractCustomerDraftFromFormData(fd, null, {
+        companyId: this.activeCompany.id,
+        isDirectCustomer: false,
+        defaultLocality: defaultLoc,
+      });
+      if (!draft.name) draft.name = String(this.quickCustomerDraft.name || '').trim();
+      if (!draft.nif && draft.customerType !== 'ESTRANGEIRO') {
+        draft.nif = String(this.quickCustomerDraft.nif || '').trim();
+      }
+      if (!draft.foreignTaxId && draft.customerType === 'ESTRANGEIRO') {
+        draft.foreignTaxId = String(this.quickCustomerDraft.foreignTaxId || '').trim();
+      }
+      if (!draft.phone) draft.phone = String(this.quickCustomerDraft.phone || '').trim();
+      if (!draft.address) draft.address = String(this.quickCustomerDraft.address || '').trim();
 
-      if (!name) {
-        this.quickCustomerError = 'Indique o nome completo ou designação da empresa.';
+      if (rawCreditLimitInvalid) {
+        this.quickCustomerError = 'Indique um limite de crédito válido em Kwanzas.';
         this.render();
         return;
       }
 
-      const now = new Date().toISOString();
-      const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
-      const created: Customer = {
-        id: generateUniqueEntityId('cust', this.terminalDeviceId),
-        companyId: this.activeCompany.id,
-        name,
-        nif,
-        phone,
-        locality,
-        address,
-        syncState: 'pending',
-        synced: false,
-        createdAtIso: now,
-        updatedAtIso: now,
-      };
+      const validation = validateAndBuildCustomer(
+        {
+          ...draft,
+          id: generateUniqueEntityId('cust', this.terminalDeviceId),
+        },
+        {
+          companyId: this.activeCompany.id,
+          existingCustomers: this.customers,
+          defaultLocality: defaultLoc,
+          actorLabel: this.operator || this.user?.email || 'POS',
+          isQuickPosMode: true,
+          confirmedNifWarnings: Boolean(draft.confirmedNifWarnings || this.customerNifWarningConfirmed),
+          requireWarningConfirmation: true,
+        }
+      );
+
+      if (!validation.ok || !validation.customer) {
+        this.quickCustomerError = validation.error || 'Verifique os dados do cliente.';
+        this.render();
+        return;
+      }
+
+      const created = validation.customer;
 
       try {
         await localDb.saveCustomer(created, this.activeCompany.id);
@@ -14891,32 +15005,71 @@ export class SilaBillingApp {
       );
       this.selectedCustomerId = created.id;
       this.selectedCustomerDetailId = created.id;
-      this.quickCustomerDraft = { name: '', nif: '', phone: '', address: '', locality: defaultLoc };
+      this.quickCustomerError = null;
+
+      if (this.user && this.isOnline && canCompanySyncCloudData(this.activeCompany)) {
+        try {
+          await ensureCompanyRegisteredCloud(this.activeCompany);
+          await upsertCustomerCloud(created, this.activeCompany, {
+            isEdit: false,
+            confirmedNifWarnings: Boolean(draft.confirmedNifWarnings || created.confirmedNifWarnings),
+            requireWarningConfirmation: true,
+          });
+          const synced: Customer = { ...created, syncState: 'synced', synced: true, syncError: undefined };
+          await localDb.saveCustomer(synced, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === synced.id ? synced : c));
+          await this.markSyncMutationSuccess('customer', synced.id);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erro ao sincronizar cliente.';
+          const code = (err as { code?: string })?.code;
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          const errored: Customer = { ...created, syncState: 'error', synced: false, syncError: msg };
+          await localDb.saveCustomer(errored, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === errored.id ? errored : c));
+          await this.markSyncMutationError('customer', created.id, msg, created.name);
+
+          const isCloudRejection =
+            statusCode === 400 ||
+            statusCode === 403 ||
+            statusCode === 409 ||
+            code === 'CUSTOMER_NIF_IMMUTABLE' ||
+            code === 'CUSTOMER_DUPLICATE_NIF' ||
+            code === 'INVALID_CUSTOMER_NIF';
+          if (isCloudRejection) {
+            this.quickCustomerError = msg;
+            this.quickCustomerDraft = {
+              name: draft.name,
+              nif: draft.nif,
+              phone: draft.phone,
+              address: draft.address,
+              locality: draft.locality || defaultLoc,
+              customerType: draft.customerType,
+              countryCode: draft.countryCode,
+              foreignTaxId: draft.foreignTaxId,
+            };
+            this.customerNifWarningConfirmed = Boolean(draft.confirmedNifWarnings);
+            this.showQuickCustomerForm = true;
+            this.render();
+            return;
+          }
+        }
+      }
+
+      this.quickCustomerDraft = {
+        name: '',
+        nif: '',
+        phone: '',
+        address: '',
+        locality: defaultLoc,
+        customerType: 'PARTICULAR',
+        countryCode: 'AO',
+        foreignTaxId: '',
+      };
+      this.customerNifWarningConfirmed = false;
       this.showQuickCustomerForm = false;
       this.showCustomerPicker = false;
       this.scheduleDraftSave();
       this.render();
-
-      if (this.user && this.isOnline) {
-        try {
-          await ensureCompanyRegisteredCloud(this.activeCompany);
-          if (canCompanySyncCloudData(this.activeCompany)) {
-            await upsertCustomerCloud(created, this.activeCompany);
-            const synced: Customer = { ...created, syncState: 'synced', synced: true };
-            await localDb.saveCustomer(synced, this.activeCompany.id);
-            this.customers = this.customers.map((c) => (c.id === synced.id ? synced : c));
-            await this.markSyncMutationSuccess('customer', synced.id);
-            this.render();
-          }
-        } catch (err) {
-          await this.markSyncMutationError(
-            'customer',
-            created.id,
-            err instanceof Error ? err.message : 'Erro ao sincronizar cliente.',
-            created.name
-          );
-        }
-      }
       return;
     }
 
@@ -15252,6 +15405,12 @@ export class SilaBillingApp {
         return;
       }
 
+      const hasSignedDocs = Boolean(
+        existingMatch &&
+          customerHasSignedFiscalDocuments(existingMatch.id, this.invoices, {
+            companyId: this.activeCompany.id,
+          })
+      );
       const validation = validateAndBuildCustomer(draft, {
         companyId: this.activeCompany.id,
         existingCustomers: this.customers,
@@ -15259,6 +15418,9 @@ export class SilaBillingApp {
         defaultLocality: defaultLoc,
         actorLabel: this.operator || this.user?.email || 'Operador',
         isQuickPosMode: false,
+        hasSignedFiscalDocuments: hasSignedDocs,
+        confirmedNifWarnings: Boolean(draft.confirmedNifWarnings || this.customerNifWarningConfirmed),
+        requireWarningConfirmation: true,
       });
 
       if (!validation.ok || !validation.customer) {
@@ -15285,12 +15447,65 @@ export class SilaBillingApp {
         a.id === directCustId ? -1 : b.id === directCustId ? 1 : a.name.localeCompare(b.name, 'pt')
       );
       this.selectedCustomerDetailId = updated.id;
+      this.customerFormError = null;
+      this.editingCustomer = { ...updated };
+
+      let savedPendingCloud = false;
+      if (this.user && this.isOnline && canCompanySyncCloudData(this.activeCompany)) {
+        try {
+          await ensureCompanyRegisteredCloud(this.activeCompany);
+          await upsertCustomerCloud(updated, this.activeCompany, {
+            isEdit: isEditingExisting,
+            confirmedNifWarnings: Boolean(
+              draft.confirmedNifWarnings || updated.confirmedNifWarnings
+            ),
+            requireWarningConfirmation: true,
+          });
+          const synced: Customer = { ...updated, syncState: 'synced', synced: true, syncError: undefined };
+          await localDb.saveCustomer(synced, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === synced.id ? synced : c));
+          await this.markSyncMutationSuccess('customer', synced.id);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erro ao sincronizar cliente.';
+          const code = (err as { code?: string })?.code;
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          const errored: Customer = { ...updated, syncState: 'error', synced: false, syncError: msg };
+          await localDb.saveCustomer(errored, this.activeCompany.id);
+          this.customers = this.customers.map((c) => (c.id === errored.id ? errored : c));
+          await this.markSyncMutationError('customer', updated.id, msg, updated.name);
+
+          const isCloudRejection =
+            statusCode === 400 ||
+            statusCode === 403 ||
+            statusCode === 409 ||
+            code === 'CUSTOMER_NIF_IMMUTABLE' ||
+            code === 'CUSTOMER_DUPLICATE_NIF' ||
+            code === 'INVALID_CUSTOMER_NIF';
+          if (isCloudRejection) {
+            this.editingCustomer = { ...errored };
+            this.editingCustomerCreditLimitInput =
+              errored.creditLimit && errored.creditLimit > 0
+                ? String(errored.creditLimit)
+                : '';
+            this.customerNifWarningConfirmed = Boolean(draft.confirmedNifWarnings);
+            this.customerFormError = msg;
+            this.customerSavedNotice = null;
+            this.render();
+            return;
+          }
+          savedPendingCloud = true;
+        }
+      }
+
       this.editingCustomer = null;
       this.editingCustomerCreditLimitInput = '';
       this.isNewCustomer = false;
       this.showCustomerAdvancedFields = false;
       this.customerFormError = null;
-      this.customerSavedNotice = `Cliente "${updated.name}" guardado com sucesso.`;
+      this.customerNifWarningConfirmed = false;
+      this.customerSavedNotice = savedPendingCloud
+        ? `Cliente "${updated.name}" guardado localmente; sincronização Cloud pendente.`
+        : `Cliente "${updated.name}" guardado com sucesso.`;
       this.render();
 
       setTimeout(() => {
@@ -15299,27 +15514,6 @@ export class SilaBillingApp {
           if (this.activeModule === 'CUSTOMERS') this.render();
         }
       }, 2500);
-
-      if (this.user && this.isOnline) {
-        try {
-          await ensureCompanyRegisteredCloud(this.activeCompany);
-          if (canCompanySyncCloudData(this.activeCompany)) {
-            await upsertCustomerCloud(updated, this.activeCompany);
-            const synced: Customer = { ...updated, syncState: 'synced', synced: true };
-            await localDb.saveCustomer(synced, this.activeCompany.id);
-            this.customers = this.customers.map((c) => (c.id === synced.id ? synced : c));
-            await this.markSyncMutationSuccess('customer', synced.id);
-            this.render();
-          }
-        } catch (err) {
-          await this.markSyncMutationError(
-            'customer',
-            updated.id,
-            err instanceof Error ? err.message : 'Erro ao sincronizar cliente.',
-            updated.name
-          );
-        }
-      }
       return;
     }
 
@@ -16639,7 +16833,10 @@ export class SilaBillingApp {
           );
           for (const cust of unsyncedCustomers) {
             try {
-              await upsertCustomerCloud(cust, this.activeCompany);
+              await upsertCustomerCloud(cust, this.activeCompany, {
+                confirmedNifWarnings: Boolean(cust.confirmedNifWarnings),
+                requireWarningConfirmation: true,
+              });
               await localDb.saveCustomer(
                 { ...cust, syncState: 'synced', synced: true, syncError: undefined },
                 targetCompId
@@ -17467,6 +17664,7 @@ export class SilaBillingApp {
                   quickCustomerDraft: this.quickCustomerDraft,
                   quickProductError: this.quickProductError,
                   quickCustomerError: this.quickCustomerError,
+                  confirmedNifWarnings: this.customerNifWarningConfirmed,
                   operator: this.operator,
                   unlockedOperatorName: unlockedMember?.displayName || this.operator,
                   unlockedRoleLabel,
@@ -18944,13 +19142,29 @@ export class SilaBillingApp {
                                 class="w-full h-8 px-2.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                               />
                             </div>`
-                          : `<div>
+                          : (() => {
+                              let posQuickNifFeedback: ValidateNifResult | null = null;
+                              const rawPosNif = String(this.quickCustomerDraft.nif || '').trim();
+                              if (rawPosNif) {
+                                if (qCompany) {
+                                  posQuickNifFeedback = validateNif(rawPosNif, {
+                                    category: 'EMPRESA',
+                                    confirmedWarnings: this.customerNifWarningConfirmed,
+                                  });
+                                } else if (qType === 'PARTICULAR' && !isGenericFinalConsumerNifValue(rawPosNif)) {
+                                  posQuickNifFeedback = validateNif(rawPosNif, {
+                                    category: 'SINGULAR_NACIONAL',
+                                    confirmedWarnings: this.customerNifWarningConfirmed,
+                                  });
+                                }
+                              }
+                              return `<div>
                               <input
                                 name="nif"
                                 type="text"
                                 maxlength="32"
                                 value="${escapeHtml(this.quickCustomerDraft.nif)}"
-                                placeholder="${qCompany ? 'NIF (obrigatório) *' : 'NIF (opcional)'}"
+                                placeholder="${qCompany ? 'NIF (obrigatório) *' : 'BI ou NIF (opcional)'}"
                                 class="w-full h-8 px-2.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                               />
                             </div>
@@ -18963,7 +19177,21 @@ export class SilaBillingApp {
                                 placeholder="+244 ..."
                                 class="w-full h-8 px-2.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                               />
-                            </div>`
+                            </div>
+                            ${
+                              posQuickNifFeedback?.status === 'INVALID'
+                                ? `<div class="col-span-2 text-[11px] font-medium text-red-600">${escapeHtml(posQuickNifFeedback.errors[0] || 'NIF inválido.')}</div>`
+                                : posQuickNifFeedback?.status === 'WARNING'
+                                  ? `<div class="col-span-2 p-2 rounded-md bg-amber-50 border border-amber-200 text-[11px] text-amber-800 space-y-1">
+                                      <p class="font-medium">${escapeHtml(posQuickNifFeedback.warnings[0] || '')}</p>
+                                      <label class="flex items-start gap-1.5 cursor-pointer select-none">
+                                        <input type="checkbox" name="confirmNifWarning" ${this.customerNifWarningConfirmed ? 'checked' : ''} class="mt-0.5 rounded border-amber-400 text-amber-600" />
+                                        <span>Confirmo que o NIF está correcto</span>
+                                      </label>
+                                    </div>`
+                                  : ''
+                            }`;
+                            })()
                       }
                       ${
                         qForeign
@@ -19957,6 +20185,14 @@ export class SilaBillingApp {
         }
 
         ${
+          this.customerFormError && !this.editingCustomer
+            ? `<div class="px-3.5 py-2 bg-red-50 border-b border-red-200 text-xs text-red-700 font-medium shrink-0">${escapeHtml(
+                this.customerFormError
+              )}</div>`
+            : ''
+        }
+
+        ${
           this.editingCustomer
             ? renderCustomerMasterForm({
                 mode: 'DESKTOP',
@@ -19969,6 +20205,16 @@ export class SilaBillingApp {
                 errorMessage: this.customerFormError,
                 canManage: this.isNewCustomer || canEditCust,
                 defaultLocality: this.activeCompany.profile.cityCountry || 'Angola',
+                isNifLocked: Boolean(
+                  !this.isNewCustomer &&
+                    this.editingCustomer.id &&
+                    customerHasSignedFiscalDocuments(
+                      this.editingCustomer.id,
+                      this.invoices,
+                      { companyId: this.activeCompany.id }
+                    )
+                ),
+                confirmedNifWarnings: this.customerNifWarningConfirmed,
               })
             : ''
         }

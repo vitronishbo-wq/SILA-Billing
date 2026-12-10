@@ -14,6 +14,12 @@ import {
   inferCustomerType,
 } from '../../src/core/customerValidator';
 import {
+  customerHasSignedFiscalDocuments,
+  isGenericFinalConsumerNifValue,
+  validateNif,
+  type ValidateNifResult,
+} from '../../src/core/nifValidator';
+import {
   buildFinancialIntelligenceSnapshot,
 } from '../../src/core/financialIntelligence';
 import {
@@ -127,6 +133,7 @@ export interface MobileOperationalProps {
   };
   quickProductError?: string | null;
   quickCustomerError?: string | null;
+  confirmedNifWarnings?: boolean;
   operator: string;
   unlockedOperatorName?: string;
   unlockedRoleLabel?: string;
@@ -2613,6 +2620,14 @@ function renderMobileQuickCustomerModal(props: MobileOperationalProps): string {
       updatedAtIso: new Date().toISOString(),
     };
 
+    const hasSignedDocs = Boolean(
+      isEditingExisting &&
+        customerToRender.id &&
+        customerHasSignedFiscalDocuments(customerToRender.id, props.invoices || [], {
+          companyId: activeCompany.id,
+        })
+    );
+
     return `
       <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
         <div class="bg-slate-950 border border-slate-800 w-full max-w-lg rounded-t-3xl sm:rounded-2xl p-4 flex flex-col gap-3 max-h-[92dvh] overflow-y-auto">
@@ -2644,6 +2659,8 @@ function renderMobileQuickCustomerModal(props: MobileOperationalProps): string {
             errorMessage: quickCustomerError || null,
             canManage: isEditingExisting ? canEditExistingCustomers : true,
             defaultLocality: defaultLoc,
+            isNifLocked: hasSignedDocs,
+            confirmedNifWarnings: Boolean(props.confirmedNifWarnings),
           })}
         </div>
       </div>
@@ -2653,6 +2670,21 @@ function renderMobileQuickCustomerModal(props: MobileOperationalProps): string {
   const qType: CustomerType = quickCustomerDraft.customerType || 'PARTICULAR';
   const isForeign = qType === 'ESTRANGEIRO';
   const isEmpresa = qType === 'EMPRESA';
+  const confirmedWarnings = Boolean(props.confirmedNifWarnings);
+  let quickNifFeedback: ValidateNifResult | null = null;
+  if (!isForeign && quickCustomerDraft.nif.trim()) {
+    if (isEmpresa) {
+      quickNifFeedback = validateNif(quickCustomerDraft.nif, {
+        category: 'EMPRESA',
+        confirmedWarnings,
+      });
+    } else if (qType === 'PARTICULAR' && !isGenericFinalConsumerNifValue(quickCustomerDraft.nif)) {
+      quickNifFeedback = validateNif(quickCustomerDraft.nif, {
+        category: 'SINGULAR_NACIONAL',
+        confirmedWarnings,
+      });
+    }
+  }
 
   return `
     <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
@@ -2731,9 +2763,22 @@ function renderMobileQuickCustomerModal(props: MobileOperationalProps): string {
                     type="text"
                     name="nif"
                     value="${escapeHtml(quickCustomerDraft.nif || '')}"
-                    placeholder="${isEmpresa ? '5001234567' : 'NIF (opcional para venda directa)'}"
+                    placeholder="${isEmpresa ? '5001234567' : 'BI ou NIF (opcional para venda directa)'}"
                     class="w-full h-11 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono tabular-nums focus:outline-none focus:border-blue-500"
                   />
+                  ${
+                    quickNifFeedback?.status === 'INVALID'
+                      ? `<p class="mt-1 text-[11px] font-medium text-red-300">${escapeHtml(quickNifFeedback.errors[0] || 'NIF inválido.')}</p>`
+                      : quickNifFeedback?.status === 'WARNING'
+                        ? `<div class="mt-1.5 p-2.5 rounded-xl bg-amber-950/60 border border-amber-700/70 text-amber-200 space-y-1.5 text-[11px]">
+                            <p class="font-medium">${escapeHtml(quickNifFeedback.warnings[0] || '')}</p>
+                            <label class="flex items-start gap-2 cursor-pointer select-none">
+                              <input type="checkbox" name="confirmNifWarning" ${confirmedWarnings ? 'checked' : ''} class="mt-0.5 rounded border-amber-500 text-amber-600" />
+                              <span>Confirmo que o NIF introduzido foi verificado e está correcto</span>
+                            </label>
+                          </div>`
+                        : ''
+                  }
                 </div>`
           }
 

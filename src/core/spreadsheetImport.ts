@@ -4,6 +4,7 @@ import {
   generateNextCustomerInternalCode,
   validateAndBuildCustomer,
 } from './customerValidator.ts';
+import { customerHasSignedFiscalDocuments } from './nifValidator.ts';
 import { AGT_IVA_EXEMPTION_CODES, type AgtIvaExemptionCode } from './fiscalTypes.ts';
 import {
   DEFAULT_IVA_EXEMPTION_REASONS,
@@ -1386,6 +1387,7 @@ export function applyStagedProductImportBatch(params: {
 // ==================== VALIDAÇÃO E PRÉ-VISUALIZAÇÃO DE CLIENTES ====================
 
 type CustomerColKey =
+  | 'internalCode'
   | 'name'
   | 'customerType'
   | 'nif'
@@ -1401,6 +1403,10 @@ type CustomerColKey =
   | 'notes';
 
 const CUSTOMER_HEADER_ALIASES: Record<string, CustomerColKey> = {
+  codigo: 'internalCode',
+  codigo_interno: 'internalCode',
+  cod_cliente: 'internalCode',
+  internal_code: 'internalCode',
   nome: 'name',
   name: 'name',
   cliente: 'name',
@@ -1501,16 +1507,27 @@ export function prepareCustomerImportBatch(params: {
   companyId: string;
   existingCustomers: Customer[];
   duplicateMode: ImportDuplicateMode;
+  invoices?: ReadonlyArray<{
+    customerId?: unknown;
+    companyId?: unknown;
+    docType?: unknown;
+    saftHashFull?: unknown;
+    saftHash4?: unknown;
+  }>;
+  signedCustomerIds?: ReadonlySet<string>;
 }): StagedCustomerImportBatch {
-  const { parsed, companyId, existingCustomers, duplicateMode } = params;
+  const { parsed, companyId, existingCustomers, duplicateMode, invoices, signedCustomerIds } = params;
   const colMap = mapColumns(parsed.headers, CUSTOMER_HEADER_ALIASES);
   const detectedColumns = Object.keys(colMap);
   const nowIso = new Date().toISOString();
   const batchSeed = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+  const existingByCode = new Map<string, Customer>();
   const existingByNif = new Map<string, Customer>();
   const existingByName = new Map<string, Customer>();
   for (const c of existingCustomers) {
+    const codeKey = String(c.internalCode || '').trim().toUpperCase();
+    if (codeKey) existingByCode.set(codeKey, c);
     const nifKey = (c.normalizedNif || c.nif || '').trim().toUpperCase();
     if (nifKey && nifKey !== '999999999' && nifKey !== 'CONSUMIDOR_FINAL') {
       existingByNif.set(nifKey, c);
@@ -1545,6 +1562,7 @@ export function prepareCustomerImportBatch(params: {
     if (rawRow.every((c) => !String(c || '').trim())) continue;
 
     const rowNumber = i + 2;
+    const rawInternalCode = getCell(rawRow, 'internalCode').toUpperCase();
     const rawName = getCell(rawRow, 'name');
     const rawType = getCell(rawRow, 'customerType');
     const rawNif = getCell(rawRow, 'nif');
@@ -1587,6 +1605,11 @@ export function prepareCustomerImportBatch(params: {
     }
 
     const nifKey = rawNif.replace(/[\s.-]+/g, '').toUpperCase();
+    const countryNorm = rawCountry.trim().toUpperCase();
+    const foreignLookupKey =
+      customerType === 'ESTRANGEIRO' && countryNorm && nifKey
+        ? `${countryNorm}:${nifKey}`
+        : '';
     const nameKey = rawName.trim().toLowerCase();
 
     if (nifKey && nifKey !== '999999999') {
@@ -1604,8 +1627,10 @@ export function prepareCustomerImportBatch(params: {
     }
 
     const matchedExisting =
+      (rawInternalCode && existingByCode.get(rawInternalCode)) ||
+      (foreignLookupKey && existingByNif.get(foreignLookupKey)) ||
       (nifKey && existingByNif.get(nifKey)) ||
-      (!nifKey && nameKey ? existingByName.get(nameKey) : undefined);
+      (nameKey && (!nifKey || duplicateMode === 'UPDATE') ? existingByName.get(nameKey) : undefined);
 
     if (matchedExisting && duplicateMode === 'SKIP' && extraErrors.length === 0) {
       duplicateSkipCount += 1;
@@ -1624,6 +1649,14 @@ export function prepareCustomerImportBatch(params: {
     }
 
     const validTerms = normalizeCustomerPaymentTermsInput(rawTerms, creditLimit);
+    const hasSignedFiscalDocuments = Boolean(
+      matchedExisting &&
+        (signedCustomerIds?.has(matchedExisting.id) ||
+          (invoices &&
+            customerHasSignedFiscalDocuments(matchedExisting.id, invoices, {
+              companyId,
+            })))
+    );
 
     const validation = validateAndBuildCustomer(
       {
@@ -1631,12 +1664,14 @@ export function prepareCustomerImportBatch(params: {
         companyId,
         internalCode:
           matchedExisting?.internalCode ||
+          rawInternalCode ||
           generateNextCustomerInternalCode(virtualCustomerAccumulator, companyId),
         customerType,
         active: true,
         name: rawName,
         nif: rawNif,
         countryCode: rawCountry || (customerType === 'ESTRANGEIRO' ? 'PT' : 'AO'),
+        foreignTaxId: customerType === 'ESTRANGEIRO' ? rawNif : undefined,
         phone: rawPhone,
         email: rawEmail,
         address: rawAddress,
@@ -1647,6 +1682,7 @@ export function prepareCustomerImportBatch(params: {
         hasCreditAccount: creditLimit > 0,
         paymentTerms: validTerms,
         notes: rawNotes || undefined,
+        confirmedNifWarnings: false,
       },
       {
         companyId,
@@ -1654,6 +1690,9 @@ export function prepareCustomerImportBatch(params: {
         previousCustomer: matchedExisting || null,
         defaultLocality: 'Luanda - Angola',
         actorLabel: 'Importação Rápida',
+        hasSignedFiscalDocuments,
+        confirmedNifWarnings: false,
+        requireWarningConfirmation: true,
       }
     );
 

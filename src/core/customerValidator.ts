@@ -1,6 +1,11 @@
 import {
+  canChangeCustomerNif,
+  normalizeNif,
+  validateNif,
+  type ValidateNifResult,
+} from './nifValidator.ts';
+import {
   getDirectCustomerIdForCompany,
-  validateCompanyNif,
   type Customer,
   type CustomerChangeLogEntry,
   type CustomerPaymentTerms,
@@ -138,6 +143,7 @@ export interface CustomerDraftInput {
   representativeName?: string;
   representativePhone?: string;
   specialCreditNotes?: string;
+  confirmedNifWarnings?: boolean;
 }
 
 export interface ValidateCustomerOptions {
@@ -147,11 +153,17 @@ export interface ValidateCustomerOptions {
   defaultLocality?: string;
   actorLabel?: string;
   isQuickPosMode?: boolean;
+  hasSignedFiscalDocuments?: boolean;
+  confirmedNifWarnings?: boolean;
+  requireWarningConfirmation?: boolean;
 }
 
 export interface ValidateCustomerResult {
   ok: boolean;
   error?: string;
+  code?: 'CUSTOMER_NIF_IMMUTABLE' | 'INVALID_CUSTOMER_NIF';
+  requiresNifConfirmation?: boolean;
+  nifValidation?: ValidateNifResult;
   customer?: Customer;
 }
 
@@ -232,6 +244,11 @@ export function validateAndBuildCustomer(
   let resolvedNormalizedNif = '';
   let resolvedCountryCode = 'AO';
   let resolvedForeignTaxId = '';
+  let nifValidation: ValidateNifResult | undefined;
+  const confirmedWarnings = Boolean(
+    options.confirmedNifWarnings ?? input.confirmedNifWarnings
+  );
+  const requireWarningConfirmation = Boolean(options.requireWarningConfirmation);
 
   if (customerType === 'CONSUMIDOR_FINAL') {
     resolvedNif = 'Consumidor Final';
@@ -246,12 +263,32 @@ export function validateAndBuildCustomer(
   } else if (customerType === 'PARTICULAR') {
     resolvedCountryCode = 'AO';
     if (rawNif && !isFinalConsumerNif(rawNif)) {
-      const nifCheck = validateCompanyNif(rawNif);
-      if (!nifCheck.valid) {
-        return { ok: false, error: nifCheck.error || 'NIF angolano inválido para particular.' };
+      const nifCheck = validateNif(rawNif, {
+        category: 'SINGULAR_NACIONAL',
+        confirmedWarnings,
+      });
+      nifValidation = nifCheck;
+      if (nifCheck.status === 'INVALID') {
+        return {
+          ok: false,
+          code: 'INVALID_CUSTOMER_NIF',
+          error: nifCheck.errors[0] || 'NIF angolano inválido para particular.',
+          nifValidation: nifCheck,
+        };
       }
-      resolvedNif = nifCheck.normalized;
-      resolvedNormalizedNif = nifCheck.normalized;
+      if (nifCheck.status === 'WARNING' && !confirmedWarnings) {
+        return {
+          ok: false,
+          code: 'INVALID_CUSTOMER_NIF',
+          error:
+            nifCheck.warnings[0] ||
+            'Confirme o formato do NIF singular antes de guardar.',
+          requiresNifConfirmation: true,
+          nifValidation: nifCheck,
+        };
+      }
+      resolvedNif = nifCheck.normalizedNif;
+      resolvedNormalizedNif = nifCheck.normalizedNif;
     } else {
       resolvedNif = 'Consumidor Final';
       resolvedNormalizedNif = '';
@@ -259,14 +296,46 @@ export function validateAndBuildCustomer(
   } else if (customerType === 'EMPRESA') {
     resolvedCountryCode = 'AO';
     if (!rawNif || isFinalConsumerNif(rawNif)) {
-      return { ok: false, error: 'Empresa exige um NIF válido (não pode ser Consumidor Final).' };
+      return {
+        ok: false,
+        code: 'INVALID_CUSTOMER_NIF',
+        error: 'Empresa exige um NIF válido (não pode ser Consumidor Final).',
+      };
     }
-    const nifCheck = validateCompanyNif(rawNif);
-    if (!nifCheck.valid) {
-      return { ok: false, error: nifCheck.error || 'NIF inválido para empresa.' };
+    const nifCheck = validateNif(rawNif, {
+      category: 'EMPRESA',
+      confirmedWarnings,
+    });
+    nifValidation = nifCheck;
+    if (nifCheck.category === 'CONSUMIDOR_FINAL') {
+      return {
+        ok: false,
+        code: 'INVALID_CUSTOMER_NIF',
+        error: 'Empresa exige um NIF válido (não pode ser Consumidor Final).',
+        nifValidation: nifCheck,
+      };
     }
-    resolvedNif = nifCheck.normalized;
-    resolvedNormalizedNif = nifCheck.normalized;
+    if (nifCheck.status === 'INVALID') {
+      return {
+        ok: false,
+        code: 'INVALID_CUSTOMER_NIF',
+        error: nifCheck.errors[0] || 'NIF inválido para empresa.',
+        nifValidation: nifCheck,
+      };
+    }
+    if (nifCheck.status === 'WARNING' && requireWarningConfirmation && !confirmedWarnings) {
+      return {
+        ok: false,
+        code: 'INVALID_CUSTOMER_NIF',
+        error:
+          nifCheck.warnings[0] ||
+          'Confirme o NIF empresarial antes de guardar.',
+        requiresNifConfirmation: true,
+        nifValidation: nifCheck,
+      };
+    }
+    resolvedNif = nifCheck.normalizedNif;
+    resolvedNormalizedNif = nifCheck.normalizedNif;
 
     const hasDomicile = Boolean(address || municipality || province || String(input.locality || '').trim());
     if (!address || (!province && !municipality && !String(input.locality || '').trim() && !hasDomicile)) {
@@ -286,16 +355,46 @@ export function validateAndBuildCustomer(
       return { ok: false, error: 'Seleccione o país de origem para cliente estrangeiro.' };
     }
     resolvedCountryCode = rawCountry;
-    const candidateForeignId = normalizeCustomerNif(rawForeignTaxId || rawNif);
+    const candidateForeignId = normalizeNif(rawForeignTaxId || rawNif).replace(/\//g, '');
     if (!candidateForeignId || candidateForeignId === 'CONSUMIDORFINAL' || candidateForeignId.length < 4) {
       return {
         ok: false,
+        code: 'INVALID_CUSTOMER_NIF',
         error: 'Indique a identificação fiscal estrangeira (mín. 4 caracteres alfanuméricos).',
       };
     }
     resolvedForeignTaxId = candidateForeignId.slice(0, 40);
     resolvedNif = resolvedForeignTaxId;
     resolvedNormalizedNif = `${resolvedCountryCode}:${resolvedForeignTaxId}`;
+  }
+
+  // Imutabilidade fiscal do NIF / identidade fiscal quando o cliente já possui documentos fiscais assinados
+  if (previousCustomer && !isDirectCust) {
+    const prevComparableNif =
+      previousCustomer.customerType === 'ESTRANGEIRO' && previousCustomer.foreignTaxId
+        ? previousCustomer.foreignTaxId
+        : previousCustomer.nif;
+    const immutabilityCheck = canChangeCustomerNif({
+      currentNif: prevComparableNif,
+      newNif: resolvedNif,
+      currentCustomerType: previousCustomer.customerType,
+      newCustomerType: customerType,
+      currentCountryCode: previousCustomer.countryCode,
+      newCountryCode: resolvedCountryCode,
+      currentForeignTaxId: previousCustomer.foreignTaxId,
+      newForeignTaxId: resolvedForeignTaxId,
+      currentNormalizedNif: previousCustomer.normalizedNif,
+      newNormalizedNif: resolvedNormalizedNif,
+      hasSignedFiscalDocuments: Boolean(options.hasSignedFiscalDocuments),
+    });
+    if (!immutabilityCheck.allowed) {
+      return {
+        ok: false,
+        code: 'CUSTOMER_NIF_IMMUTABLE',
+        error: immutabilityCheck.reason,
+        nifValidation,
+      };
+    }
   }
 
   // Regras adicionais para cliente com crédito comercial
@@ -375,7 +474,12 @@ export function validateAndBuildCustomer(
 
   if (previousCustomer && !isDirectCust) {
     const changedParts: string[] = [];
-    if (previousCustomer.name !== name || previousCustomer.nif !== resolvedNif) {
+    if (
+      previousCustomer.name !== name ||
+      previousCustomer.nif !== resolvedNif ||
+      (previousCustomer.countryCode || 'AO') !== resolvedCountryCode ||
+      (previousCustomer.foreignTaxId || '') !== resolvedForeignTaxId
+    ) {
       changedParts.push('Identificação fiscal');
     }
     if (
@@ -406,6 +510,14 @@ export function validateAndBuildCustomer(
     }
   }
 
+  const persistedConfirmedWarnings = Boolean(
+    confirmedWarnings ||
+      (previousCustomer?.confirmedNifWarnings &&
+        previousCustomer.nif === resolvedNif &&
+        (previousCustomer.countryCode || 'AO') === resolvedCountryCode &&
+        (previousCustomer.foreignTaxId || '') === resolvedForeignTaxId)
+  );
+
   const builtCustomer: Customer = {
     id,
     companyId,
@@ -433,6 +545,7 @@ export function validateAndBuildCustomer(
     ...(representativeName ? { representativeName } : {}),
     ...(representativePhone ? { representativePhone } : {}),
     ...(specialCreditNotes ? { specialCreditNotes } : {}),
+    ...(persistedConfirmedWarnings ? { confirmedNifWarnings: true } : {}),
     ...(nextHistory.length > 0 ? { changeHistory: nextHistory.slice(0, 20) } : {}),
     syncState: 'pending',
     synced: false,
@@ -440,7 +553,7 @@ export function validateAndBuildCustomer(
     updatedAtIso: now,
   };
 
-  return { ok: true, customer: builtCustomer };
+  return { ok: true, customer: builtCustomer, nifValidation };
 }
 
 export interface CustomerEmissionCheckResult {

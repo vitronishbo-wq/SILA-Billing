@@ -6,6 +6,11 @@ import {
   type CustomerDraftInput,
 } from '../../src/core/customerValidator';
 import {
+  isGenericFinalConsumerNifValue,
+  validateNif,
+  type ValidateNifResult,
+} from '../../src/core/nifValidator';
+import {
   type Customer,
   type CustomerPaymentTerms,
   type CustomerType,
@@ -26,6 +31,8 @@ export interface CustomerMasterFormOptions {
   errorMessage: string | null;
   canManage: boolean;
   defaultLocality: string;
+  isNifLocked?: boolean;
+  confirmedNifWarnings?: boolean;
 }
 
 function escapeHtml(raw: string): string {
@@ -154,6 +161,8 @@ export function extractCustomerDraftFromFormData(
       representativeName: getField('representativeName', baseCustomer?.representativeName || ''),
       representativePhone: getField('representativePhone', baseCustomer?.representativePhone || ''),
       specialCreditNotes: getField('specialCreditNotes', baseCustomer?.specialCreditNotes || ''),
+      confirmedNifWarnings:
+        fd.get('confirmNifWarning') === 'on' || fd.get('confirmNifWarning') === 'true',
     },
   };
 }
@@ -172,6 +181,8 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
     showAdvanced,
     errorMessage,
     canManage,
+    isNifLocked = false,
+    confirmedNifWarnings = false,
   } = options;
 
   const isMobile = mode === 'MOBILE';
@@ -182,6 +193,28 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
   const isForeign = cType === 'ESTRANGEIRO';
   const isCompanyType = cType === 'EMPRESA';
   const isFinalConsumer = cType === 'CONSUMIDOR_FINAL' || isDirectCustomer;
+  const lockNifEditing = Boolean(
+    isNifLocked &&
+      !isDirectCustomer &&
+      !isGenericFinalConsumerNifValue(customer.nif)
+  );
+  const rawEditableNif = isForeign
+    ? customer.foreignTaxId || (customer.nif !== 'Consumidor Final' ? customer.nif : '')
+    : customer.nif || '';
+  let nifFeedback: ValidateNifResult | null = null;
+  if (!isDirectCustomer && !isFinalConsumer && !lockNifEditing && rawEditableNif.trim()) {
+    if (isCompanyType) {
+      nifFeedback = validateNif(rawEditableNif, {
+        category: 'EMPRESA',
+        confirmedWarnings: confirmedNifWarnings,
+      });
+    } else if (cType === 'PARTICULAR' && !isGenericFinalConsumerNifValue(rawEditableNif)) {
+      nifFeedback = validateNif(rawEditableNif, {
+        category: 'SINGULAR_NACIONAL',
+        confirmedWarnings: confirmedNifWarnings,
+      });
+    }
+  }
 
   const paymentTerms: CustomerPaymentTerms = isDirectCustomer
     ? 'IMEDIATO'
@@ -240,8 +273,8 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
               <label class="${labelCls}">Tipo de cliente *</label>
               <select
                 name="customerType"
-                ${isDirectCustomer || !canManage ? 'disabled' : ''}
-                class="${isDirectCustomer || !canManage ? readonlyCls : inputCls}"
+                ${isDirectCustomer || lockNifEditing || !canManage ? 'disabled' : ''}
+                class="${isDirectCustomer || lockNifEditing || !canManage ? readonlyCls : inputCls}"
               >
                 ${(['PARTICULAR', 'EMPRESA', 'ESTRANGEIRO', 'CONSUMIDOR_FINAL'] as CustomerType[])
                   .map(
@@ -250,8 +283,8 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
                   .join('')}
               </select>
               ${
-                isDirectCustomer
-                  ? `<input type="hidden" name="customerType" value="CONSUMIDOR_FINAL" />`
+                isDirectCustomer || lockNifEditing
+                  ? `<input type="hidden" name="customerType" value="${escapeHtml(cType)}" />`
                   : ''
               }
             </div>
@@ -292,14 +325,15 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
                     <label class="${labelCls}">País de origem *</label>
                     <select
                       name="countryCode"
-                      ${!canManage ? 'disabled' : ''}
-                      class="${!canManage ? readonlyCls : inputCls}"
+                      ${lockNifEditing || !canManage ? 'disabled' : ''}
+                      class="${lockNifEditing || !canManage ? readonlyCls : inputCls}"
                     >
                       ${FOREIGN_COUNTRY_OPTIONS.map(
                         (opt) =>
                           `<option value="${opt.code}" ${(customer.countryCode || 'PT') === opt.code ? 'selected' : ''}>${escapeHtml(opt.name)} (${opt.code})</option>`
                       ).join('')}
                     </select>
+                    ${lockNifEditing ? `<input type="hidden" name="countryCode" value="${escapeHtml(customer.countryCode || 'PT')}" />` : ''}
                   </div>
                   <div>
                     <label class="${labelCls}">ID fiscal estrangeiro *</label>
@@ -307,11 +341,12 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
                       name="foreignTaxId"
                       type="text"
                       maxlength="40"
-                      ${!canManage ? 'readonly' : ''}
+                      ${lockNifEditing ? 'disabled' : !canManage ? 'readonly' : ''}
                       value="${escapeHtml(customer.foreignTaxId || (customer.nif !== 'Consumidor Final' ? customer.nif : ''))}"
                       placeholder="NIF / VAT do país"
-                      class="${!canManage ? readonlyCls : `${inputCls} font-mono tabular-nums`}"
+                      class="${lockNifEditing || !canManage ? readonlyCls : `${inputCls} font-mono tabular-nums`}"
                     />
+                    ${lockNifEditing ? `<input type="hidden" name="foreignTaxId" value="${escapeHtml(customer.foreignTaxId || (customer.nif !== 'Consumidor Final' ? customer.nif : ''))}" />` : ''}
                   </div>
                 </div>`
               : `<div>
@@ -320,12 +355,37 @@ export function renderCustomerMasterForm(options: CustomerMasterFormOptions): st
                     name="nif"
                     type="text"
                     maxlength="32"
-                    ${isDirectCustomer || isFinalConsumer || !canManage ? 'readonly' : ''}
+                    ${lockNifEditing ? 'disabled' : isDirectCustomer || isFinalConsumer || !canManage ? 'readonly' : ''}
                     value="${escapeHtml(isDirectCustomer ? 'Consumidor Final' : customer.nif || '')}"
-                    placeholder="${isFinalConsumer ? 'Consumidor Final' : isCompanyType ? '5001234567' : 'Número de identificação fiscal'}"
-                    class="${isDirectCustomer || isFinalConsumer || !canManage ? readonlyCls : `${inputCls} font-mono tabular-nums`}"
+                    placeholder="${isFinalConsumer ? 'Consumidor Final' : isCompanyType ? '5001234567' : 'BI ou NIF (opcional)'}"
+                    class="${isDirectCustomer || isFinalConsumer || lockNifEditing || !canManage ? readonlyCls : `${inputCls} font-mono tabular-nums`}"
                   />
+                  ${lockNifEditing ? `<input type="hidden" name="nif" value="${escapeHtml(customer.nif || '')}" />` : ''}
                 </div>`
+          }
+          ${
+            lockNifEditing
+              ? `<p class="text-[11px] font-medium ${isMobile ? 'text-amber-300' : 'text-amber-700'}">NIF bloqueado para edição porque este cliente já possui documentos fiscais assinados emitidos.</p>`
+              : nifFeedback?.status === 'INVALID'
+                ? `<p data-nif-feedback class="text-[11px] font-medium ${isMobile ? 'text-red-300' : 'text-red-600'}">${escapeHtml(nifFeedback.errors[0] || 'NIF inválido.')}</p>`
+                : nifFeedback?.status === 'WARNING'
+                  ? `<div data-nif-feedback class="p-2 rounded-lg border ${
+                      isMobile
+                        ? 'bg-amber-950/50 border-amber-700/70 text-amber-200'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    } space-y-1.5 text-[11px]">
+                      <p class="font-medium">${escapeHtml(nifFeedback.warnings[0] || '')}</p>
+                      <label class="flex items-start gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          name="confirmNifWarning"
+                          ${confirmedNifWarnings ? 'checked' : ''}
+                          class="mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>Confirmo que o NIF introduzido foi verificado e está correcto</span>
+                      </label>
+                    </div>`
+                  : ''
           }
         </section>
 

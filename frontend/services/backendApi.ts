@@ -5,7 +5,7 @@ import type {
   AgtSeriesRecord,
   AgtSeriesStatus,
 } from '../../src/core/fiscalTypes.ts';
-import { hydrateProfileFromCloud } from '../../src/core/cloudMasterMapper.ts';
+import { buildMasterProfileMap, hydrateProfileFromCloud } from '../../src/core/cloudMasterMapper.ts';
 import { resolveMemberBaseRole, resolveMemberStatus } from '../../src/core/rbac.ts';
 import {
   DEFAULT_SETTINGS,
@@ -337,34 +337,128 @@ export async function submitInvoiceAudit(
   return (await res.json()) as AuditInvoiceResponse;
 }
 
-export async function registerCompanyBackend(
-  company: CompanyRecord
-): Promise<{ ok: boolean; statusCode: number; error?: string }> {
-  const headers = await getBearerHeaders();
-  const res = await fetch(`${API_BASE}/api/companies/register`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      id: company.id,
-      legalName: company.profile.legalName,
-      shortName: company.profile.shortName,
-      nif: company.profile.nif,
-      address: company.profile.address,
-      cityCountry: company.profile.cityCountry,
-      phone: company.profile.phone,
-      email: company.profile.email,
-      tagline: company.profile.tagline,
-      baseSequence: company.baseSequence,
-      termsAcceptedVersion: company.termsAcceptedVersion,
-      termsAcceptedAtIso: company.termsAcceptedAtIso,
-    }),
-  });
+export interface RegisterCompanyBackendResult {
+  ok: boolean;
+  statusCode: number;
+  persistedInFirestore?: boolean;
+  companyId?: string;
+  normalizedNif?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  confirmedAtIso?: string;
+  error?: string;
+}
 
-  const data = (await res.json().catch(() => ({ ok: false }))) as {
-    ok: boolean;
-    error?: string;
+export interface RegisterCompanyBackendDeps {
+  fetchImpl?: typeof fetch;
+  getHeaders?: () => Promise<Record<string, string>>;
+  apiBase?: string;
+}
+
+function defaultRegisterErrorForStatus(status: number): string {
+  switch (status) {
+    case 401:
+      return 'Sessão Google expirada ou revogada. Inicie sessão novamente com Google.';
+    case 403:
+      return 'Acesso negado: conta Google não autorizada ou sem permissão sobre esta empresa.';
+    case 409:
+      return 'Conflito: este NIF já se encontra registado noutra empresa no sistema.';
+    case 429:
+      return 'Limite de empresas autónomas atingido para esta conta.';
+    case 503:
+      return 'Serviço de validação Cloud temporariamente indisponível (503). Os dados locais foram preservados.';
+    default:
+      return `Falha no servidor ao registar empresa (HTTP ${status || 'desconhecido'}).`;
+  }
+}
+
+export async function registerCompanyBackend(
+  company: CompanyRecord,
+  deps: RegisterCompanyBackendDeps = {}
+): Promise<RegisterCompanyBackendResult> {
+  const getHeaders = deps.getHeaders || getBearerHeaders;
+  const fetchImpl = deps.fetchImpl || fetch;
+  const baseUrl = deps.apiBase !== undefined ? deps.apiBase : API_BASE;
+
+  let headers: Record<string, string>;
+  try {
+    headers = await getHeaders();
+  } catch (authErr) {
+    return {
+      ok: false,
+      statusCode: 401,
+      error:
+        authErr instanceof Error
+          ? authErr.message
+          : 'Inicie sessão com uma conta Google verificada para registar a empresa na Cloud.',
+    };
+  }
+
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/api/companies/register`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        id: company.id,
+        legalName: company.profile.legalName,
+        shortName: company.profile.shortName,
+        nif: company.profile.nif,
+        address: company.profile.address,
+        cityCountry: company.profile.cityCountry,
+        phone: company.profile.phone,
+        email: company.profile.email,
+        tagline: company.profile.tagline,
+        taxRegime: company.profile.taxRegime,
+        masterProfile: buildMasterProfileMap(company.profile),
+        baseSequence: company.baseSequence,
+        termsAcceptedVersion: company.termsAcceptedVersion,
+        termsAcceptedAtIso: company.termsAcceptedAtIso,
+      }),
+    });
+  } catch (netErr) {
+    return {
+      ok: false,
+      statusCode: 0,
+      error:
+        netErr instanceof Error && netErr.message
+          ? `Falha de rede ao contactar o servidor: ${netErr.message}. Os dados locais foram preservados.`
+          : 'Sem comunicação com o servidor para confirmar o registo na Cloud. Os dados locais foram preservados.',
+    };
+  }
+
+  const data = (await res.json().catch(() => null)) as
+    | {
+        ok?: boolean;
+        persistedInFirestore?: boolean;
+        companyId?: string;
+        normalizedNif?: string;
+        ownerUid?: string;
+        ownerEmail?: string;
+        confirmedAtIso?: string;
+        error?: string;
+      }
+    | null;
+
+  const isSuccessStatus = res.status === 200 || res.status === 201;
+  if (!isSuccessStatus || !data || data.ok !== true || !data.ownerUid) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      error: data?.error || defaultRegisterErrorForStatus(res.status),
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    persistedInFirestore: Boolean(data.persistedInFirestore ?? true),
+    companyId: data.companyId || company.id,
+    normalizedNif: data.normalizedNif || company.normalizedNif,
+    ownerUid: data.ownerUid,
+    ownerEmail: data.ownerEmail,
+    confirmedAtIso: data.confirmedAtIso,
   };
-  return { ok: Boolean(data.ok), statusCode: res.status, error: data.error };
 }
 
 export async function cancelInvoiceBackend(
@@ -501,14 +595,22 @@ export async function createPlatformCompany(payload: {
       headers,
       body: JSON.stringify(payload),
     });
-    const json = await res.json().catch(() => ({ ok: false }));
-    if (!res.ok) {
-      return { ok: false, error: json.error || `Erro HTTP ${res.status}` };
+    const json = (await res.json().catch(() => ({ ok: false }))) as {
+      ok?: boolean;
+      companyId?: string;
+      persistedInFirestore?: boolean;
+      error?: string;
+    };
+    if (!res.ok || json.ok !== true || json.persistedInFirestore === false) {
+      return {
+        ok: false,
+        error: json.error || `Erro HTTP ${res.status} ao criar empresa na Cloud.`,
+      };
     }
     return {
       ok: true,
       companyId: json.companyId,
-      persistedInFirestore: json.persistedInFirestore,
+      persistedInFirestore: true,
     };
   } catch (err) {
     return {
@@ -1419,4 +1521,100 @@ export async function fetchSecurityAuditsBackend(
     return [];
   }
 }
+
+export interface UpsertCustomerBackendResult {
+  ok: boolean;
+  statusCode: number;
+  persistedInFirestore?: boolean;
+  customerId?: string;
+  normalizedNif?: string;
+  nif?: string;
+  code?: 'CUSTOMER_NIF_IMMUTABLE' | 'CUSTOMER_DUPLICATE_NIF' | 'INVALID_CUSTOMER_NIF' | string;
+  error?: string;
+}
+
+export async function upsertCustomerBackend(
+  companyId: string,
+  customer: Customer,
+  options: {
+    isEdit?: boolean;
+    confirmedNifWarnings?: boolean;
+    requireWarningConfirmation?: boolean;
+  } = {}
+): Promise<UpsertCustomerBackendResult> {
+  const resolvedCompanyId = String(companyId || customer.companyId || '').trim();
+  if (!resolvedCompanyId) {
+    return { ok: false, statusCode: 400, error: 'Empresa obrigatória.' };
+  }
+
+  let headers: Record<string, string>;
+  try {
+    headers = await getBearerHeaders();
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 401,
+      error: err instanceof Error ? err.message : 'Sessão Google não autenticada.',
+    };
+  }
+
+  const isEdit = Boolean(options.isEdit);
+  const url = isEdit
+    ? `${API_BASE}/api/companies/${encodeURIComponent(resolvedCompanyId)}/customers/${encodeURIComponent(customer.id)}`
+    : `${API_BASE}/api/companies/${encodeURIComponent(resolvedCompanyId)}/customers`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: isEdit ? 'PUT' : 'POST',
+      headers,
+      body: JSON.stringify({
+        ...customer,
+        companyId: resolvedCompanyId,
+        confirmedNifWarnings: Boolean(
+          options.confirmedNifWarnings ?? customer.confirmedNifWarnings
+        ),
+        requireWarningConfirmation: options.requireWarningConfirmation ?? true,
+      }),
+    });
+  } catch (netErr) {
+    return {
+      ok: false,
+      statusCode: 0,
+      error:
+        netErr instanceof Error && netErr.message
+          ? netErr.message
+          : 'Falha de comunicação com o servidor.',
+    };
+  }
+
+  const data = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    persistedInFirestore?: boolean;
+    customerId?: string;
+    normalizedNif?: string;
+    nif?: string;
+    code?: string;
+    error?: string;
+  } | null;
+
+  if (!res.ok || !data || data.ok !== true) {
+    return {
+      ok: false,
+      statusCode: res.status,
+      code: data?.code,
+      error: data?.error || `Erro HTTP ${res.status} ao sincronizar cliente.`,
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: res.status,
+    persistedInFirestore: Boolean(data.persistedInFirestore ?? false),
+    customerId: data.customerId || customer.id,
+    normalizedNif: data.normalizedNif,
+    nif: data.nif,
+  };
+}
+
 

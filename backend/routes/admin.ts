@@ -1,10 +1,11 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Response } from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   JAIMONA_COMPANY,
   JAIMONA_COMPANY_ID,
   JAIMONA_OWNER_EMAIL,
   normalizeCompanyNif,
+  validateCompanyNif,
   type CompanyOperationalStatus,
   type CompanyRole,
   type PlanTier,
@@ -364,108 +365,203 @@ adminRouter.get('/companies/:companyId/details', async (req: AuthenticatedReques
   }
 });
 
+export interface AdminCompanyRouterDeps {
+  authenticate?: (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => void | Promise<void>;
+  authorizeAdmin?: (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => void | Promise<void>;
+  getContext?: typeof getFirebaseAdminContext;
+}
+
 /**
  * POST /api/admin/companies
- * Registo administrativo de nova empresa na plataforma pelo Master.
+ * Registo administrativo transacional de nova empresa na plataforma pelo Master.
  */
-adminRouter.post('/companies', async (req: AuthenticatedRequest, res) => {
-  const adminUser = req.firebaseUser!;
-  const ctx = getFirebaseAdminContext();
+export function createAdminCompanyCreateRouter(deps: AdminCompanyRouterDeps = {}): Router {
+  const router = Router();
+  const middlewares = [
+    ...(deps.authenticate ? [deps.authenticate] : []),
+    ...(deps.authorizeAdmin ? [deps.authorizeAdmin] : []),
+  ];
+  const getContext = deps.getContext || getFirebaseAdminContext;
 
-  const body = req.body as {
-    shortName?: string;
-    legalName?: string;
-    nif?: string;
-    cityCountry?: string;
-    ownerEmail?: string;
-    taxRegime?: 'GERAL' | 'SIMPLIFICADO' | 'EXCLUSAO';
-    planTier?: PlanTier;
-    status?: CompanyOperationalStatus;
-  };
+  router.post('/companies', ...middlewares, async (req: AuthenticatedRequest, res) => {
+    const uid = req.auth?.uid || req.firebaseUser?.uid || '';
+    const authEmail = req.auth?.email || req.firebaseUser?.email || '';
+    const displayName = String(req.firebaseUser?.name || authEmail || 'Admin Master').slice(0, 120);
+    if (!uid || !authEmail) {
+      res.status(401).json({ ok: false, error: 'Sessão administrativa autenticada inválida.' });
+      return;
+    }
 
-  const shortName = String(body?.shortName || '').trim().slice(0, 80);
-  const legalName = String(body?.legalName || shortName).trim().slice(0, 140);
-  const rawNif = String(body?.nif || '').trim();
-  const normalizedNif = normalizeCompanyNif(rawNif);
-  const cityCountry = String(body?.cityCountry || 'Angola').trim().slice(0, 60);
-  const ownerEmail = String(body?.ownerEmail || adminUser.email || '').trim().toLowerCase().slice(0, 120);
-  const taxRegime =
-    body?.taxRegime === 'GERAL' || body?.taxRegime === 'SIMPLIFICADO' || body?.taxRegime === 'EXCLUSAO'
-      ? body.taxRegime
-      : null;
-  const planTier = body?.planTier && VALID_PLANS.includes(body.planTier) ? body.planTier : 'FREE';
-  const status = body?.status && VALID_STATUSES.includes(body.status) ? body.status : 'active';
+    const ctx = getContext();
 
-  if (!shortName || !normalizedNif || !ownerEmail || !taxRegime) {
-    res.status(400).json({
-      ok: false,
-      error: 'Preencha obrigatoriamente Nome Curto, NIF válido, E-mail do proprietário e Regime de IVA.',
-    });
-    return;
-  }
+    const body = (req.body || {}) as {
+      shortName?: string;
+      legalName?: string;
+      nif?: string;
+      cityCountry?: string;
+      ownerEmail?: string;
+      taxRegime?: 'GERAL' | 'SIMPLIFICADO' | 'EXCLUSAO';
+      planTier?: PlanTier;
+      status?: CompanyOperationalStatus;
+    };
 
-  const generatedId = `comp_${normalizedNif.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`;
+    const shortName = String(body.shortName || '').trim().slice(0, 80);
+    const legalName = String(body.legalName || shortName).trim().slice(0, 140);
+    const rawNif = String(body.nif || '').trim();
+    const nifCheck = validateCompanyNif(rawNif);
+    const cityCountry = String(body.cityCountry || 'Angola').trim().slice(0, 60) || 'Angola';
+    const ownerEmail = String(body.ownerEmail || authEmail).trim().toLowerCase().slice(0, 120);
+    const taxRegime =
+      body.taxRegime === 'GERAL' || body.taxRegime === 'SIMPLIFICADO' || body.taxRegime === 'EXCLUSAO'
+        ? body.taxRegime
+        : null;
+    const planTier = body.planTier && VALID_PLANS.includes(body.planTier) ? body.planTier : 'FREE';
+    const status = body.status && VALID_STATUSES.includes(body.status) ? body.status : 'active';
 
-  if (!ctx.db || !ctx.hasExplicitCredentials) {
-    res.status(200).json({
-      ok: true,
-      persistedInFirestore: false,
-      companyId: generatedId,
-      message: 'Empresa registada com sucesso no ambiente local.',
-    });
-    return;
-  }
+    if (!shortName || !nifCheck.valid || !ownerEmail || !taxRegime) {
+      res.status(400).json({
+        ok: false,
+        error:
+          nifCheck.error ||
+          'Preencha obrigatoriamente Nome Curto, NIF válido, E-mail do proprietário e Regime de IVA.',
+      });
+      return;
+    }
 
-  try {
-    const compRef = ctx.db.collection('companies').doc(generatedId);
-    await compRef.set({
-      id: generatedId,
-      shortName,
-      legalName,
-      nif: rawNif,
-      normalizedNif,
-      address: cityCountry || 'Angola',
-      cityCountry: cityCountry || 'Angola',
-      phone: '',
-      email: ownerEmail,
-      tagline: 'Obrigado pela preferência',
-      masterProfile: {
-        taxRegime,
-        agtEnvironment: 'SIMULACAO',
-      },
-      ownerEmail,
-      ownerUid: adminUser.uid,
-      planTier,
-      status,
-      commercialActive: planTier !== 'FREE',
-      baseSequence: 1,
-      allowManagerCancel: false,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    if (!ctx.db || !ctx.hasExplicitCredentials) {
+      res.status(503).json({
+        ok: false,
+        error: 'Serviço Firestore Admin indisponível para criar empresa na Cloud.',
+      });
+      return;
+    }
 
-    await ctx.db.collection('platform_audit_logs').add({
-      adminUid: adminUser.uid,
-      adminEmail: (adminUser.email || '').slice(0, 120),
-      companyId: generatedId,
-      companyName: shortName,
-      action: 'ADMIN_COMPANY_CREATE',
-      details: `Nova empresa registada: ${shortName} (NIF: ${rawNif}, Plano: ${planTier})`,
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    const db = ctx.db;
+    const normalizedNif = nifCheck.normalized;
+    const generatedId = `comp_${normalizedNif.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36)}`;
+    const confirmedAtIso = new Date().toISOString();
 
-    res.status(201).json({
-      ok: true,
-      persistedInFirestore: true,
-      companyId: generatedId,
-    });
-  } catch (err) {
-    res.status(500).json({
-      ok: false,
-      error: err instanceof Error ? err.message : 'Erro ao criar empresa.',
-    });
-  }
-});
+    try {
+      await db.runTransaction(async (tx) => {
+        const nifRef = db.collection('company_nifs').doc(normalizedNif);
+        const compRef = db.collection('companies').doc(generatedId);
+        const memberRef = compRef.collection('members').doc(uid);
+        const userLinkRef = db
+          .collection('users')
+          .doc(uid)
+          .collection('company_links')
+          .doc(generatedId);
+        const auditRef = db.collection('platform_audit_logs').doc(`adm_comp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+
+        const nifSnap = await tx.get(nifRef);
+        if (nifSnap.exists) {
+          const existingShortName = String(nifSnap.data()?.shortName || 'outra empresa');
+          throw new Error(
+            `CONFLICT_NIF:O NIF ${rawNif} já se encontra registado na empresa "${existingShortName}".`
+          );
+        }
+
+        tx.set(nifRef, {
+          normalizedNif,
+          companyId: generatedId,
+          ownerUid: uid,
+          shortName: shortName.slice(0, 64),
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(compRef, {
+          id: generatedId,
+          shortName: shortName.slice(0, 64),
+          legalName: legalName.slice(0, 160),
+          nif: rawNif.slice(0, 32),
+          normalizedNif,
+          address: cityCountry.slice(0, 160),
+          cityCountry: cityCountry.slice(0, 80),
+          phone: '',
+          email: ownerEmail,
+          tagline: 'Obrigado pela preferência',
+          masterProfile: {
+            taxRegime,
+            agtEnvironment: 'SIMULACAO',
+          },
+          ownerEmail,
+          ownerUid: uid,
+          planTier,
+          status,
+          commercialActive: planTier !== 'FREE',
+          baseSequence: 1,
+          allowManagerCancel: false,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(memberRef, {
+          id: uid,
+          companyId: generatedId,
+          companyOwnerUid: uid,
+          uid,
+          email: authEmail.slice(0, 120),
+          emailLower: authEmail.trim().toLowerCase().slice(0, 120),
+          displayName,
+          role: 'owner',
+          allowInvoiceCancel: true,
+          active: true,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(userLinkRef, {
+          companyId: generatedId,
+          uid,
+          role: 'owner',
+          shortName: shortName.slice(0, 64),
+          nif: rawNif.slice(0, 32),
+          normalizedNif,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(auditRef, {
+          adminUid: uid,
+          adminEmail: authEmail.slice(0, 120),
+          companyId: generatedId,
+          companyName: shortName.slice(0, 80),
+          action: 'ADMIN_COMPANY_CREATE',
+          details: `Nova empresa registada: ${shortName} (NIF: ${rawNif}, Plano: ${planTier})`.slice(0, 240),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      });
+
+      res.status(201).json({
+        ok: true,
+        persistedInFirestore: true,
+        companyId: generatedId,
+        normalizedNif,
+        ownerUid: uid,
+        confirmedAtIso,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao criar empresa.';
+      if (msg.startsWith('CONFLICT_NIF:')) {
+        res.status(409).json({ ok: false, error: msg.slice('CONFLICT_NIF:'.length) });
+        return;
+      }
+      res.status(500).json({ ok: false, error: msg });
+    }
+  });
+
+  return router;
+}
+
+adminRouter.use('/', createAdminCompanyCreateRouter());
 
 /**
  * GET /api/admin/users

@@ -1062,6 +1062,8 @@ export interface Customer {
   representativeName?: string;
   representativePhone?: string;
   specialCreditNotes?: string;
+  // Confirmação explícita de aviso de NIF pelo operador (nunca inferida em sync de fundo)
+  confirmedNifWarnings?: boolean;
   // Histórico de alterações (não altera documentos emitidos)
   changeHistory?: CustomerChangeLogEntry[];
   syncState?: SyncState;
