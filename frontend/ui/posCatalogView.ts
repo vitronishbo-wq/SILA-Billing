@@ -92,7 +92,7 @@ export function writeCatalogViewModePreference(
 export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
   return `
     <div
-      class="inline-flex items-center bg-slate-100 p-0.5 rounded-md border border-slate-200/80 shrink-0"
+      class="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0"
       role="group"
       aria-label="Modo de visualização do catálogo"
     >
@@ -102,9 +102,9 @@ export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
         data-value="list"
         aria-pressed="${mode === 'list' ? 'true' : 'false'}"
         title="Lista compacta (rato / estilo Excel)"
-        class="h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+        class="min-h-[44px] px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
           mode === 'list'
-            ? 'bg-white text-slate-900 shadow-xs'
+            ? 'bg-white text-slate-900 shadow-xs font-semibold'
             : 'text-slate-600 hover:text-slate-900'
         }"
       >${ICONS.listRows}<span class="hidden sm:inline">Lista</span></button>
@@ -113,10 +113,10 @@ export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
         data-action="set-catalog-view-mode"
         data-value="touch"
         aria-pressed="${mode === 'touch' ? 'true' : 'false'}"
-        title="Grelha tátil (Touch)"
-        class="h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+        title="Grelha tátil com fotos grandes (Touch)"
+        class="min-h-[44px] px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
           mode === 'touch'
-            ? 'bg-white text-slate-900 shadow-xs'
+            ? 'bg-white text-slate-900 shadow-xs font-semibold'
             : 'text-slate-600 hover:text-slate-900'
         }"
       >${ICONS.gridCards}<span class="hidden sm:inline">Touch</span></button>
@@ -179,6 +179,8 @@ export function renderCatalogProductCollection(params: {
   isSuspended: boolean;
   isSuggestion?: boolean;
   photoUrls?: ReadonlyMap<string, string>;
+  spaciousTouchGrid?: boolean;
+  hideTouchTaxMeta?: boolean;
 }): string {
   const {
     products,
@@ -187,39 +189,45 @@ export function renderCatalogProductCollection(params: {
     action,
     isSuspended,
     photoUrls,
+    spaciousTouchGrid = false,
+    hideTouchTaxMeta = false,
   } = params;
 
   if (mode === 'touch') {
+    const gridCols = spaciousTouchGrid
+      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-3'
+      : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2.5';
     return `
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
+      <div class="grid ${gridCols}">
         ${products
           .map((prod) => {
             const inCart = cart.find((c) => c.productId === prod.id);
             const outOfStock = Boolean(prod.trackStock && (prod.stockQty ?? 0) <= 0);
             const photoUrl = photoUrls?.get(prod.id);
+            const isExempt = prod.ivaRate === 0;
             return `
               <button
                 type="button"
                 data-action="${action}"
                 data-id="${escapeHtml(prod.id)}"
                 ${isSuspended ? 'disabled' : ''}
-                class="relative h-full p-2 rounded-lg border transition-colors flex flex-col justify-between text-center active:bg-slate-50 disabled:opacity-50 disabled:pointer-events-none ${
+                class="relative h-full min-h-[44px] p-2.5 rounded-xl border transition-all flex flex-col justify-between text-center active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none ${
                   inCart
-                    ? 'bg-white border-blue-600 ring-1 ring-blue-600/20'
+                    ? 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
                     : outOfStock
-                      ? 'bg-amber-50/20 border-amber-200 hover:border-amber-400'
-                      : 'bg-white border-slate-200 hover:border-blue-600'
+                      ? 'bg-amber-50/25 border-amber-200 hover:border-amber-400'
+                      : 'bg-white border-slate-200 hover:border-blue-600 hover:shadow-xs'
                 }"
               >
                 ${
                   inCart
-                    ? `<span class="absolute top-1.5 right-1.5 z-10 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums leading-none">×${inCart.qty}</span>`
+                    ? `<span class="absolute top-2 right-2 z-10 px-2 py-0.5 rounded-md bg-blue-600 text-white text-xs font-mono font-bold tabular-nums leading-tight shadow-xs">×${inCart.qty}</span>`
                     : ''
                 }
                 <div
                   data-photo-slot="${escapeHtml(prod.id)}"
-                  class="w-full h-36 sm:h-44 rounded-md overflow-hidden flex items-center justify-center shrink-0 ${
-                    photoUrl ? 'bg-white' : 'bg-slate-50/70'
+                  class="w-full ${spaciousTouchGrid ? 'h-40 sm:h-48' : 'h-36 sm:h-44'} rounded-lg overflow-hidden flex items-center justify-center shrink-0 ${
+                    photoUrl ? 'bg-white' : 'bg-slate-100/80 text-slate-400'
                   }"
                 >
                   ${
@@ -231,16 +239,23 @@ export function renderCatalogProductCollection(params: {
                           alt=""
                           class="w-full h-full object-contain"
                         />`
-                      : ''
+                      : `<span class="text-[11px] font-mono text-slate-500 px-2 py-1 rounded-md bg-white/80 border border-slate-200/70">${escapeHtml(prod.code)}</span>`
                   }
                 </div>
-                <div class="w-full flex-1 flex flex-col items-center justify-between pt-2 gap-1 min-w-0">
-                  <div class="w-full min-h-[2.25rem] flex items-center justify-center text-xs font-semibold text-slate-900 leading-snug">
+                <div class="w-full flex-1 flex flex-col items-center justify-between pt-2.5 gap-1.5 min-w-0">
+                  <div class="w-full min-h-[2.35rem] flex items-center justify-center text-xs sm:text-[13px] font-semibold text-slate-900 leading-snug">
                     <span class="line-clamp-2">${escapeHtml(prod.name)}</span>
                   </div>
                   <div class="space-y-0.5 w-full">
-                    <div class="text-sm font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(prod.price)} Kz</div>
-                    <div class="text-[11px] leading-tight min-h-[1rem]">${renderTouchCardStockStatus(prod)}</div>
+                    <div class="text-sm sm:text-base font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(prod.price)} Kz</div>
+                    <div class="text-[11px] leading-tight min-h-[1rem] flex items-center justify-center gap-1.5 flex-wrap">
+                      ${renderTouchCardStockStatus(prod)}
+                      ${
+                        !hideTouchTaxMeta && isExempt
+                          ? `<span title="Isento de IVA (0%) — Art.º 12.º do CIVA" class="text-emerald-700 font-medium">· Isento (0%)</span>`
+                          : ''
+                      }
+                    </div>
                   </div>
                 </div>
               </button>
@@ -282,7 +297,7 @@ export function renderCatalogProductCollection(params: {
               data-id="${escapeHtml(prod.id)}"
               title="${escapeHtml(titleText)}"
               ${isSuspended ? 'disabled' : ''}
-              class="w-full text-left px-2.5 py-2 min-h-[30px] flex items-center gap-2 transition-colors active:bg-blue-100/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 disabled:opacity-50 disabled:pointer-events-none ${rowTone}"
+              class="w-full text-left px-3 py-2 min-h-[44px] flex items-center gap-2 transition-colors active:bg-blue-100/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 disabled:opacity-50 disabled:pointer-events-none ${rowTone}"
             >
               <span class="hidden @md:block w-20 shrink-0 font-mono text-[11px] text-slate-600 tabular-nums truncate">${escapeHtml(prod.code)}</span>
               <span class="flex-1 min-w-0">
@@ -290,7 +305,7 @@ export function renderCatalogProductCollection(params: {
                 <span class="flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-600 font-mono @md:hidden mt-0.5 leading-tight">
                   <span class="truncate">${escapeHtml(prod.code)}</span>
                   <span aria-hidden="true">·</span>
-                  <span>${ivaLabel}</span>
+                  <span ${prod.ivaRate === 0 ? 'title="Isento de IVA (0%) — Art.º 12.º do CIVA"' : ''}>${ivaLabel}</span>
                   ${
                     prod.trackStock
                       ? `<span class="@sm:hidden inline-flex items-center gap-1"><span aria-hidden="true">·</span>${renderCardStockMeta(prod)}</span>`
@@ -303,7 +318,10 @@ export function renderCatalogProductCollection(params: {
                   ? `<span class="hidden @sm:block w-20 text-right shrink-0 truncate">${renderListStockCell(prod)}</span>`
                   : ''
               }
-              <span class="hidden @lg:block w-12 text-center shrink-0 text-[11px] font-mono tabular-nums text-slate-600">${ivaLabel}</span>
+              <span
+                ${prod.ivaRate === 0 ? 'title="Isento de IVA (0%) — Art.º 12.º do CIVA"' : ''}
+                class="hidden @lg:block w-14 text-center shrink-0 text-[11px] font-mono tabular-nums ${prod.ivaRate === 0 ? 'text-emerald-700 font-medium' : 'text-slate-600'}"
+              >${ivaLabel}</span>
               <span class="w-24 @sm:w-28 text-right shrink-0 font-mono tabular-nums whitespace-nowrap flex items-center justify-end gap-1">
                 <span class="text-xs font-semibold text-slate-900">${formatKzNumber(prod.price)} Kz</span>
                 ${

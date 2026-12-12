@@ -82,6 +82,8 @@ function getMemberRoleDisplayName(
 // ==================== 1. ECRÃ DE BLOQUEIO DO TERMINAL PARTILHADO ====================
 export {
   renderTerminalLockScreen,
+  resolveDefaultLockMember,
+  sortLockScreenMembers,
   syncLockPinSlotsDom,
   type OwnerPinRecoveryStep,
 } from './terminalLockScreen';

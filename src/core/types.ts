@@ -654,6 +654,7 @@ export interface CompanyPlanMetadata {
 
 export interface CompanyRecord {
   id: string;
+  isDevSandbox?: boolean;
   normalizedNif: string; // Único no sistema: 1 NIF = 1 Empresa
   profile: CompanyProfile;
   status: CompanyOperationalStatus;
@@ -676,15 +677,17 @@ export interface CompanyRecord {
 }
 
 export function hasPaidCommercialEntitlement(
-  company: Pick<CompanyRecord, 'id' | 'plan'>
+  company: Pick<CompanyRecord, 'id' | 'plan' | 'isDevSandbox'>
 ): boolean {
   if (company.id === JAIMONA_COMPANY_ID) return true;
+  if (company.isDevSandbox || company.id === 'comp_dev_sandbox') return true;
   return company.plan?.planTier !== 'FREE';
 }
 
 export function canCompanySyncCloudData(
-  company: Pick<CompanyRecord, 'id' | 'plan'>
+  company: Pick<CompanyRecord, 'id' | 'plan' | 'isDevSandbox'>
 ): boolean {
+  if (company.isDevSandbox || company.id === 'comp_dev_sandbox') return false;
   if (company.id === JAIMONA_COMPANY_ID) return true;
   const tier = company.plan?.planTier;
   return tier === 'PROFISSIONAL' || tier === 'ENTERPRISE';

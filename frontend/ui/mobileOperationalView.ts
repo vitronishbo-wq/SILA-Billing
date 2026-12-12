@@ -53,6 +53,10 @@ import { renderCustomerMasterForm } from './customerForm';
 import { renderFirstUseGuidanceStrip } from './contextualHelpView';
 import { renderMobileFinancialIntelligenceSection } from './financialIntelligenceView';
 import { ICONS } from './icons';
+import {
+  renderExperienceModeSelector,
+  type UiExperienceMode,
+} from './experienceMode';
 import { type AnonymousTrialEvaluation } from '../../src/core/anonymousTrial';
 import {
   renderAnonymousTrialBanner,
@@ -162,6 +166,13 @@ export interface MobileOperationalProps {
   isSpeakingVoice?: boolean;
   trialEvaluation?: AnonymousTrialEvaluation | null;
   requiresGoogleSignInForNewCompany?: boolean;
+  showDevSandboxReset?: boolean;
+  isResettingDevSandbox?: boolean;
+  experienceMode?: UiExperienceMode;
+  canUseAdvancedExperienceMode?: boolean;
+  productPhotoUrls?: ReadonlyMap<string, string>;
+  mobilePreviewOpen?: boolean;
+  mobilePreviewHtml?: string;
 }
 
 function escapeHtml(raw: string): string {
@@ -243,6 +254,12 @@ export function renderMobileOperationalView(props: MobileOperationalProps): stri
 // ==================== 1. ECRÃ PRINCIPAL (HOME HUB) ====================
 function renderMobileHome(props: MobileOperationalProps): string {
   const { activeCompany, settings, isOnline, invoices } = props;
+  const allowAdvanced = props.canUseAdvancedExperienceMode !== false;
+  const rawExperienceMode = props.experienceMode ?? 'PRO';
+  const experienceMode: UiExperienceMode =
+    !allowAdvanced && rawExperienceMode === 'ADVANCED' ? 'PRO' : rawExperienceMode;
+  const isSimple = experienceMode === 'SIMPLE';
+  const isAdvanced = experienceMode === 'ADVANCED';
   const profile = settings.company;
   const companyName =
     profile.shortName ||
@@ -323,6 +340,21 @@ function renderMobileHome(props: MobileOperationalProps): string {
           >
             ${ICONS.helpCircle}
           </button>
+          ${
+            props.showDevSandboxReset
+              ? `<button
+                  type="button"
+                  data-action="reset-dev-sandbox"
+                  ${props.isResettingDevSandbox ? 'disabled' : ''}
+                  title="Repor VITRONIS Dev Sandbox ao estado inicial"
+                  class="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-blue-950/90 border border-blue-700/80 text-blue-200 hover:bg-blue-900 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap active:scale-95"
+                >
+                  ${ICONS.refresh}
+                  <span class="hidden sm:inline">${props.isResettingDevSandbox ? 'A repor...' : 'Repor Sandbox'}</span>
+                  <span class="sm:hidden">${props.isResettingDevSandbox ? '...' : 'Repor'}</span>
+                </button>`
+              : ''
+          }
           <button
             type="button"
             data-action="lock-terminal-now"
@@ -356,11 +388,11 @@ function renderMobileHome(props: MobileOperationalProps): string {
           <p class="text-xs text-slate-400 mt-0.5 font-mono tabular-nums truncate">${escapeHtml(activeEst.code)} · ${escapeHtml(locality)} · NIF ${escapeHtml(nif)}</p>
         </div>
         ${
-          canViewMaster
+          !isSimple && canViewMaster
             ? `<button
                 type="button"
                 data-action="mobile-open-quick-company"
-                class="h-10 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+                class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
               >
                 ${ICONS.building}
                 <span>Ficha</span>
@@ -370,16 +402,16 @@ function renderMobileHome(props: MobileOperationalProps): string {
       </section>
 
       ${
-        canViewMaster && !props.isMasterProductionReady
+        !isSimple && canViewMaster && !props.isMasterProductionReady
           ? `<section class="px-3.5 py-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between gap-3">
               <div class="min-w-0">
                 <span class="text-xs font-semibold text-white block tabular-nums">Modo Simulação · Ficha Mestre (${props.masterCompletionPct ?? 0}%)</span>
-                <span class="text-[11px] text-slate-400 block truncate">Complete os dados fiscais para activar Produção AGT</span>
+                <span class="text-[11px] text-slate-400 block">Complete os dados fiscais para activar Produção AGT</span>
               </div>
               <button
                 type="button"
                 data-action="mobile-open-quick-company"
-                class="text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0"
+                class="min-h-[44px] px-2 flex items-center text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0"
               >Completar →</button>
             </section>`
           : ''
@@ -495,7 +527,7 @@ function renderMobileHome(props: MobileOperationalProps): string {
           }
 
           ${
-            canViewMaster
+            isAdvanced && canViewMaster
               ? `<!-- EMPRESA -->
                 <button
                   type="button"
@@ -538,7 +570,7 @@ function renderMobileHome(props: MobileOperationalProps): string {
       </section>
 
       ${
-        canViewFinancialTotals && intelSnap
+        !isSimple && canViewFinancialTotals && intelSnap
           ? renderMobileFinancialIntelligenceSection(intelSnap, {
               canAccessProducts: canViewProducts,
               canShareDailyWhatsApp: Boolean(
@@ -590,15 +622,19 @@ function renderMobileProducts(props: MobileOperationalProps): string {
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-action="whatsapp-catalog"
-            title="Enviar catálogo em PDF pelo WhatsApp"
-            class="h-9 px-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-700/60 text-emerald-300 hover:text-white text-xs font-semibold flex items-center gap-1 active:scale-95 transition-colors"
-          >
-            ${ICONS.whatsapp}
-            <span>Catálogo</span>
-          </button>
+          ${
+            canManageProducts || canSellPos
+              ? `<button
+                  type="button"
+                  data-action="whatsapp-catalog"
+                  title="Enviar catálogo em PDF pelo WhatsApp"
+                  class="min-h-[44px] px-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-700/60 text-emerald-300 hover:text-white text-xs font-semibold flex items-center gap-1 active:scale-95 transition-colors"
+                >
+                  ${ICONS.whatsapp}
+                  <span>Catálogo</span>
+                </button>`
+              : ''
+          }
           ${
             canManageProducts
               ? `<button
@@ -888,41 +924,45 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
     selectedCustomerId,
     mobileProductSearchInput,
   } = props;
+  const experienceMode = props.experienceMode ?? 'PRO';
+  const isSimple = experienceMode === 'SIMPLE';
+  const directCustId = getDirectCustomerIdForCompany(props.activeCompany.id);
 
   const totals = calculateInvoiceTotals(cart, 0);
   const activeCustomer =
     customers.find((c) => c.id === selectedCustomerId) ||
     customers[0] || {
-      id: 'cust_direct',
+      id: directCustId,
       name: 'Consumidor final',
       nif: '999999999',
     };
 
   // Filtragem de produtos para pesquisa no telemóvel
   const query = (mobileProductSearchInput || '').trim().toLowerCase();
+  const activeCatalogProducts = products.filter((p) => p.active !== false);
   const searchResults = query
-    ? products
+    ? activeCatalogProducts
         .filter(
           (p) =>
-            p.active !== false &&
-            (p.name.toLowerCase().includes(query) ||
-              p.code.toLowerCase().includes(query) ||
-              (p.barcode && p.barcode.toLowerCase().includes(query)))
+            p.name.toLowerCase().includes(query) ||
+            p.code.toLowerCase().includes(query) ||
+            (p.barcode && p.barcode.toLowerCase().includes(query))
         )
-        .slice(0, 10)
+        .slice(0, 12)
     : [];
 
-  const popularProducts = !query ? products.filter((p) => p.active !== false).slice(0, 6) : [];
+  const quickCatalogProducts = !query ? activeCatalogProducts.slice(0, isSimple ? 12 : 8) : [];
+  const showQuickCatalog = !query && quickCatalogProducts.length > 0 && (isSimple || cart.length === 0);
 
   return `
     <div class="p-3.5 flex flex-col gap-3.5 max-w-lg mx-auto">
-      <!-- Top Bar da Venda: Voltar + Título + Offline First Badge -->
+      <!-- Top Bar da Venda: Voltar + Título + Limpar / Orçamento -->
       <div class="flex items-center justify-between pb-1 border-b border-slate-800">
         <div class="flex items-center gap-2">
           <button
             type="button"
             data-action="mobile-tab-home"
-            class="h-9 w-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-300 hover:text-white active:scale-95"
+            class="h-11 w-11 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-300 hover:text-white active:scale-95"
             title="Voltar ao início"
           >
             ${ICONS.home}
@@ -936,19 +976,23 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
         <div class="flex items-center gap-1.5">
           ${
             cart.length > 0
-              ? `<button
-                  type="button"
-                  data-action="whatsapp-quote"
-                  class="h-9 px-2.5 rounded-lg bg-emerald-600/20 border border-emerald-700/60 text-emerald-300 text-xs font-semibold flex items-center gap-1 active:scale-95"
-                  title="Enviar orçamento em PDF pelo WhatsApp"
-                >
-                  ${ICONS.whatsapp}
-                  <span>Orçamento</span>
-                </button>
+              ? `${
+                  !isSimple
+                    ? `<button
+                        type="button"
+                        data-action="whatsapp-quote"
+                        class="min-h-[44px] px-3 rounded-lg bg-emerald-600/20 border border-emerald-700/60 text-emerald-300 text-xs font-semibold flex items-center gap-1 active:scale-95"
+                        title="Enviar orçamento em PDF pelo WhatsApp"
+                      >
+                        ${ICONS.whatsapp}
+                        <span>Orçamento</span>
+                      </button>`
+                    : ''
+                }
                 <button
                   type="button"
                   data-action="mobile-cart-clear"
-                  class="h-9 px-2.5 rounded-lg bg-red-950/40 border border-red-900/60 text-red-300 text-xs font-medium flex items-center gap-1 active:scale-95"
+                  class="min-h-[44px] px-3 rounded-lg bg-red-950/40 border border-red-900/60 text-red-300 text-xs font-medium flex items-center gap-1 active:scale-95"
                   title="Limpar talão"
                 >
                   ${ICONS.trash}
@@ -959,39 +1003,56 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
         </div>
       </div>
 
-      ${renderFirstUseGuidanceStrip({
-        context: 'MOBILE_SALE',
-        productsCount: products.length,
-        invoicesCount: props.invoices.length,
-        dismissed: Boolean(props.firstSaleGuideDismissed),
-        canManageCatalog: Boolean(props.canManageProducts),
-        voiceSupported: Boolean(props.voiceSupported),
-        isSpeakingVoice: Boolean(props.isSpeakingVoice),
-      })}
+      ${
+        isSimple
+          ? ''
+          : renderFirstUseGuidanceStrip({
+              context: 'MOBILE_SALE',
+              productsCount: products.length,
+              invoicesCount: props.invoices.length,
+              dismissed: Boolean(props.firstSaleGuideDismissed),
+              canManageCatalog: Boolean(props.canManageProducts),
+              voiceSupported: Boolean(props.voiceSupported),
+              isSpeakingVoice: Boolean(props.isSpeakingVoice),
+            })
+      }
 
       <!-- Card do Cliente (Consumidor final + Alterar / Novo) -->
       <section class="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-col gap-2">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
           <span class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">CLIENTE</span>
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1">
+            ${
+              activeCustomer.id !== directCustId
+                ? `<button
+                    type="button"
+                    data-action="select-final-consumer"
+                    class="min-h-[44px] text-xs text-slate-200 hover:text-white font-medium px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 inline-flex items-center transition-colors"
+                  >Consumidor Final</button>`
+                : ''
+            }
             <button
               type="button"
               data-action="mobile-open-customer-picker"
-              class="min-h-[36px] text-xs text-blue-300 hover:text-blue-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
+              class="min-h-[44px] text-xs text-blue-300 hover:text-blue-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
             >
               Alterar cliente
             </button>
-            <button
-              type="button"
-              data-action="mobile-open-quick-customer"
-              class="min-h-[36px] text-xs text-emerald-300 hover:text-emerald-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
-            >
-              + Novo
-            </button>
+            ${
+              props.canCreateCustomers
+                ? `<button
+                    type="button"
+                    data-action="mobile-open-quick-customer"
+                    class="min-h-[44px] text-xs text-emerald-300 hover:text-emerald-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
+                  >
+                    + Novo
+                  </button>`
+                : ''
+            }
           </div>
         </div>
         <div class="flex items-center gap-2">
-          <div class="h-8 w-8 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0">
+          <div class="h-9 w-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0">
             ${ICONS.user}
           </div>
           <div class="min-w-0 flex-1">
@@ -999,19 +1060,28 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
             <p class="text-xs text-slate-300 font-mono tabular-nums">NIF ${escapeHtml(activeCustomer.nif || '999999999')}</p>
           </div>
         </div>
+        ${
+          customers.length <= 1
+            ? `<p class="text-[11px] text-slate-400 leading-snug">Sem outros clientes cadastrados — pode vender como Consumidor Final ou tocar em "+ Novo".</p>`
+            : ''
+        }
       </section>
 
       <!-- Barra de Pesquisa de Artigos -->
       <section class="flex flex-col gap-2">
         <div class="flex items-center justify-between">
-          <span class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Adicionar produtos</span>
-          <button
-            type="button"
-            data-action="mobile-open-quick-product"
-            class="min-h-[36px] text-xs text-emerald-300 hover:text-emerald-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
-          >
-            + Cadastrar Artigo
-          </button>
+          <span class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Catálogo de produtos</span>
+          ${
+            props.canManageProducts
+              ? `<button
+                  type="button"
+                  data-action="mobile-open-quick-product"
+                  class="min-h-[44px] text-xs text-emerald-300 hover:text-emerald-200 font-medium px-2.5 rounded-lg hover:bg-slate-800 inline-flex items-center transition-colors"
+                >
+                  + Cadastrar Artigo
+                </button>`
+              : ''
+          }
         </div>
 
         <div class="relative">
@@ -1029,7 +1099,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                   type="button"
                   data-action="mobile-clear-product-search"
                   aria-label="Limpar pesquisa"
-                  class="h-9 w-9 absolute right-1 top-1 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+                  class="h-10 w-10 absolute right-0.5 top-0.5 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
                 >${ICONS.close}</button>`
               : ''
           }
@@ -1039,12 +1109,21 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
         ${
           query
             ? `
-            <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-800/80 shadow-lg max-h-56 overflow-y-auto">
+            <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-800/80 shadow-lg max-h-60 overflow-y-auto">
               ${
                 searchResults.length === 0
-                  ? `<div class="p-3 text-center text-xs text-slate-300">Nenhum artigo encontrado para "${escapeHtml(
-                      query
-                    )}".</div>`
+                  ? `<div class="p-4 text-center text-xs text-slate-300 space-y-2">
+                      <p>Nenhum artigo encontrado para «${escapeHtml(query)}».</p>
+                      ${
+                        props.canManageProducts
+                          ? `<button
+                              type="button"
+                              data-action="mobile-open-quick-product"
+                              class="min-h-[44px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                            >+ Cadastrar este artigo</button>`
+                          : ''
+                      }
+                    </div>`
                   : searchResults
                       .map(
                         (p) => `
@@ -1053,14 +1132,14 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                         <p class="text-xs font-semibold text-white truncate">${escapeHtml(p.name)}</p>
                         <p class="text-[11px] text-slate-300 font-mono tabular-nums">
                           ${formatKzNumber(p.price)} Kz / ${escapeHtml(p.unit)}
-                          ${p.trackStock ? ` · Stock: ${p.stockQty || 0}` : ''}
+                          ${!isSimple && p.trackStock ? ` · Stock: ${p.stockQty || 0}` : ''}
                         </p>
                       </div>
                       <button
                         type="button"
                         data-action="mobile-add-product"
                         data-product-id="${escapeHtml(p.id)}"
-                        class="h-10 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 active:scale-95 shrink-0"
+                        class="min-h-[44px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 active:scale-95 shrink-0"
                       >
                         ${ICONS.plus}
                         <span>Adicionar</span>
@@ -1075,27 +1154,51 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
             : ''
         }
 
-        <!-- Chips / Sugestões Rápidas de Artigos Populares (quando sem busca) -->
+        <!-- Cards Visuais Grandes com Foto do Catálogo (Simples sempre visível; Profissional/Avançado quando carrinho vazio) -->
         ${
-          !query && popularProducts.length > 0 && cart.length === 0
+          showQuickCatalog
             ? `
-            <div class="flex flex-col gap-1.5 mt-1">
-              <span class="text-[11px] text-slate-400">Toque para adicionar rapidamente:</span>
-              <div class="grid grid-cols-2 gap-2">
-                ${popularProducts
-                  .map(
-                    (p) => `
-                  <button
-                    type="button"
-                    data-action="mobile-add-product"
-                    data-product-id="${escapeHtml(p.id)}"
-                    class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-left hover:border-slate-700 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[58px]"
-                  >
-                    <span class="text-xs font-medium text-white truncate block">${escapeHtml(p.name)}</span>
-                    <span class="text-xs font-bold text-blue-400 font-mono tabular-nums block mt-1">${formatKzNumber(p.price)} Kz</span>
-                  </button>
-                `
-                  )
+            <div class="flex flex-col gap-2 mt-1">
+              <span class="text-xs text-slate-400">Toque num artigo para adicionar ao carrinho:</span>
+              <div class="grid grid-cols-2 gap-2.5">
+                ${quickCatalogProducts
+                  .map((p) => {
+                    const photoUrl = props.productPhotoUrls?.get(p.id);
+                    const inCartQty = cart.find((c) => c.productId === p.id)?.qty || 0;
+                    return `
+                      <button
+                        type="button"
+                        data-action="mobile-add-product"
+                        data-product-id="${escapeHtml(p.id)}"
+                        class="p-2.5 rounded-xl bg-slate-900 border ${
+                          inCartQty > 0 ? 'border-blue-500/80 ring-1 ring-blue-500/40' : 'border-slate-800'
+                        } text-left hover:border-slate-700 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[144px]"
+                      >
+                        <div
+                          data-photo-slot="${escapeHtml(p.id)}"
+                          class="relative w-full h-24 rounded-lg bg-slate-800/80 border border-slate-700/60 overflow-hidden flex items-center justify-center mb-2"
+                        >
+                          ${
+                            photoUrl
+                              ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(p.name)}" class="h-full w-full object-cover" loading="lazy" />`
+                              : `<div class="flex flex-col items-center justify-center gap-1 text-slate-500">
+                                  ${ICONS.package}
+                                  <span class="text-[10px] font-mono uppercase tracking-wide text-slate-400">${escapeHtml(p.code)}</span>
+                                </div>`
+                          }
+                          ${
+                            inCartQty > 0
+                              ? `<span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums shadow">×${inCartQty}</span>`
+                              : ''
+                          }
+                        </div>
+                        <div class="w-full space-y-0.5">
+                          <span class="text-xs font-semibold text-white line-clamp-2 leading-snug block">${escapeHtml(p.name)}</span>
+                          <span class="text-xs font-bold text-blue-400 font-mono tabular-nums block">${formatKzNumber(p.price)} Kz</span>
+                        </div>
+                      </button>
+                    `;
+                  })
                   .join('')}
               </div>
             </div>
@@ -1111,7 +1214,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
             Itens no Carrinho (${cart.length})
           </span>
           ${
-            cart.length > 0
+            !isSimple && cart.length > 0
               ? `<span class="text-xs text-slate-400 font-mono tabular-nums">Subtotal: ${formatKzNumber(totals.merchandiseTotal)} Kz</span>`
               : ''
           }
@@ -1131,7 +1234,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                 ${
                   products.length === 0
                     ? 'Cadastre o primeiro artigo ou importe a sua lista para iniciar a venda.'
-                    : 'Pesquise pelo nome ou código acima ou toque num artigo rápido para iniciar esta venda.'
+                    : 'Pesquise pelo nome ou código acima ou toque num cartão de produto para iniciar esta venda.'
                 }
               </p>
               ${
@@ -1140,12 +1243,12 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                       <button
                         type="button"
                         data-action="mobile-open-quick-product"
-                        class="h-10 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                        class="min-h-[44px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
                       >+ Cadastrar primeiro artigo</button>
                       <button
                         type="button"
                         data-action="open-bulk-import-products"
-                        class="h-10 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                        class="min-h-[44px] px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
                       >Importar Excel / CSV</button>
                     </div>`
                   : ''
@@ -1169,13 +1272,13 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                         </p>
                       </div>
 
-                      <!-- Stepper Ergonómico (+/- 44px de toque mínimo) -->
-                      <div class="flex items-center gap-1.5 shrink-0 bg-slate-800/90 rounded-lg p-1 border border-slate-700/60">
+                      <!-- Stepper Ergonómico (>=44px de toque mínimo) -->
+                      <div class="flex items-center gap-1 shrink-0 bg-slate-800/90 rounded-lg p-1 border border-slate-700/60">
                         <button
                           type="button"
                           data-action="mobile-qty-decrement"
                           data-product-id="${escapeHtml(item.productId)}"
-                          class="h-9 w-9 rounded-md bg-slate-700 hover:bg-slate-600 active:scale-95 flex items-center justify-center text-white font-bold"
+                          class="h-11 w-11 rounded-md bg-slate-700 hover:bg-slate-600 active:scale-95 flex items-center justify-center text-white font-bold"
                           title="Diminuir"
                         >
                           ${ICONS.minus}
@@ -1187,7 +1290,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                           type="button"
                           data-action="mobile-qty-increment"
                           data-product-id="${escapeHtml(item.productId)}"
-                          class="h-9 w-9 rounded-md bg-blue-600 hover:bg-blue-500 active:scale-95 flex items-center justify-center text-white font-bold"
+                          class="h-11 w-11 rounded-md bg-blue-600 hover:bg-blue-500 active:scale-95 flex items-center justify-center text-white font-bold"
                           title="Aumentar"
                         >
                           ${ICONS.plus}
@@ -1196,7 +1299,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                           type="button"
                           data-action="mobile-cart-remove"
                           data-product-id="${escapeHtml(item.productId)}"
-                          class="h-9 w-9 rounded-md text-red-400 hover:bg-red-950/50 active:scale-95 flex items-center justify-center ml-1"
+                          class="h-11 w-11 rounded-md text-red-400 hover:bg-red-950/50 active:scale-95 flex items-center justify-center ml-0.5"
                           title="Remover linha"
                         >
                           ${ICONS.trash}
@@ -1216,19 +1319,23 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
         cart.length > 0
           ? `
           <section class="bg-slate-900/60 border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5 text-xs">
-            <div class="flex justify-between text-slate-300">
-              <span>Subtotal Mercadorias:</span>
-              <span class="font-mono tabular-nums">${formatKzNumber(totals.merchandiseTotal)} Kz</span>
-            </div>
             ${
-              totals.taxTotal > 0
+              !isSimple
                 ? `<div class="flex justify-between text-slate-300">
-                    <span>IVA Geral (14%):</span>
-                    <span class="font-mono tabular-nums">${formatKzNumber(totals.taxTotal)} Kz</span>
-                  </div>`
+                    <span>Subtotal Mercadorias:</span>
+                    <span class="font-mono tabular-nums">${formatKzNumber(totals.merchandiseTotal)} Kz</span>
+                  </div>
+                  ${
+                    totals.taxTotal > 0
+                      ? `<div class="flex justify-between text-slate-300">
+                          <span>IVA Geral (14%):</span>
+                          <span class="font-mono tabular-nums">${formatKzNumber(totals.taxTotal)} Kz</span>
+                        </div>`
+                      : ''
+                  }`
                 : ''
             }
-            <div class="flex justify-between text-base font-bold text-white pt-1 border-t border-slate-800">
+            <div class="flex justify-between text-base font-bold text-white ${isSimple ? '' : 'pt-1 border-t border-slate-800'}">
               <span>TOTAL A PAGAR:</span>
               <span class="text-blue-400 font-mono tabular-nums">${formatKzNumber(totals.grandTotal)} Kz</span>
             </div>
@@ -1530,22 +1637,70 @@ function renderMobilePaymentStep(props: MobileOperationalProps): string {
         </div>
       </section>
 
-      <!-- Botão de Confirmação da Venda (52px de altura mínima) -->
-      <div class="pt-3 flex flex-col gap-2">
+      <!-- Pré-visualização Retráctil do Talão (sob demanda na confirmação) -->
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+        <button
+          type="button"
+          data-action="toggle-mobile-preview"
+          aria-expanded="${props.mobilePreviewOpen ? 'true' : 'false'}"
+          class="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-200 hover:bg-slate-800/60 transition-colors"
+        >
+          <span class="flex items-center gap-2">
+            ${ICONS.fileA4}
+            <span>Pré-visualizar talão antes de emitir</span>
+          </span>
+          <span class="text-blue-400">${props.mobilePreviewOpen ? 'Ocultar ▲' : 'Abrir ▼'}</span>
+        </button>
+        ${
+          props.mobilePreviewOpen
+            ? `<div class="p-3 bg-white text-slate-900 border-t border-slate-800 overflow-x-auto">
+                ${
+                  props.mobilePreviewHtml ||
+                  '<div class="py-4 text-center text-xs text-slate-600">A preparar pré-visualização do talão…</div>'
+                }
+              </div>`
+            : ''
+        }
+      </section>
+
+      <!-- Hierarquia clara de Finalização (Primário: Emitir + Imprimir vs Secundário: Sem Imprimir) -->
+      <div class="pt-2 flex flex-col gap-2">
         <button
           type="button"
           data-action="mobile-confirm-emit"
+          data-value="print"
           ${props.isEmitting ? 'disabled' : ''}
-          class="w-full h-[52px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 active:scale-[0.98] text-white font-bold text-sm uppercase tracking-wider shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2"
+          class="w-full h-[52px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 active:scale-[0.98] text-white font-bold text-sm tracking-wide shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2"
         >
-          ${ICONS.shieldCheck}
-          <span>${confirmLabel}</span>
+          ${ICONS.printer}
+          <span>${
+            props.isEmitting
+              ? 'A EMITIR DOCUMENTO...'
+              : docType === 'FP'
+                ? 'Emitir Proforma e Imprimir'
+                : 'Emitir e Imprimir Talão'
+          }</span>
         </button>
 
         <button
           type="button"
+          data-action="mobile-confirm-emit"
+          data-value="save"
+          ${props.isEmitting ? 'disabled' : ''}
+          class="w-full min-h-[44px] rounded-xl bg-slate-900 border border-slate-700 hover:bg-slate-800 disabled:opacity-50 active:scale-[0.98] text-slate-100 text-xs font-semibold flex items-center justify-center gap-2"
+        >
+          ${ICONS.check}
+          <span>${docType === 'FP' ? 'Guardar Proforma (Sem Imprimir)' : 'Concluir (Sem Imprimir)'}</span>
+        </button>
+
+        <p class="text-[11px] text-slate-400 text-center leading-snug px-2">
+          Ambos registam e assinam o documento fiscal — a diferença é apenas abrir a impressão.
+        </p>
+
+        <button
+          type="button"
           data-action="mobile-back-to-cart"
-          class="w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-medium"
+          class="w-full min-h-[44px] rounded-xl bg-transparent hover:bg-slate-900 text-slate-300 text-xs font-medium"
         >
           Voltar para corrigir artigos
         </button>
@@ -1811,6 +1966,37 @@ function renderMobileCustomers(props: MobileOperationalProps): string {
       </div>
 
       <div class="flex flex-col gap-2">
+        ${
+          customers.length === 0 || customers.every((c) => c.id === directCustId)
+            ? `<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 text-center space-y-2.5">
+                <p class="text-xs font-semibold text-white">Sem clientes nominais cadastrados</p>
+                <p class="text-xs text-slate-300 leading-relaxed">Pode avançar já a vender para Consumidor Final ou criar um cliente em 1 toque.</p>
+                <div class="flex flex-wrap items-center justify-center gap-2">
+                  ${
+                    canSellPos
+                      ? `<button
+                          type="button"
+                          data-action="mobile-select-customer-and-sale"
+                          data-customer-id="${escapeHtml(directCustId)}"
+                          class="min-h-[44px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                        >Vender como Consumidor Final</button>`
+                      : ''
+                  }
+                  ${
+                    canCreateCustomers
+                      ? `<button
+                          type="button"
+                          data-action="mobile-open-quick-customer"
+                          data-value="FULL"
+                          ${props.trialEvaluation?.isExpired ? 'disabled' : ''}
+                          class="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold"
+                        >+ Criar cliente</button>`
+                      : ''
+                  }
+                </div>
+              </div>`
+            : ''
+        }
         ${customers
           .map((c) => {
             const isDirect = c.id === directCustId;
@@ -1895,6 +2081,12 @@ function renderMobileCustomers(props: MobileOperationalProps): string {
 // ==================== 8. MENU "MAIS" ====================
 function renderMobileMore(props: MobileOperationalProps): string {
   const { operator, products } = props;
+  const allowAdvanced = props.canUseAdvancedExperienceMode !== false;
+  const rawExperienceMode = props.experienceMode ?? 'PRO';
+  const experienceMode: UiExperienceMode =
+    !allowAdvanced && rawExperienceMode === 'ADVANCED' ? 'PRO' : rawExperienceMode;
+  const isSimple = experienceMode === 'SIMPLE';
+  const isAdvanced = experienceMode === 'ADVANCED';
   const canViewProducts = Boolean(props.canViewProducts);
   const canManageProducts = Boolean(props.canManageProducts);
   const canViewMaster = Boolean(props.canViewMaster);
@@ -1915,12 +2107,18 @@ function renderMobileMore(props: MobileOperationalProps): string {
         <button
           type="button"
           data-action="lock-terminal-now"
-          class="h-9 px-3 rounded-xl bg-red-950/70 border border-red-800/80 text-red-200 text-xs font-semibold flex items-center gap-1.5"
+          class="min-h-[44px] px-3 rounded-xl bg-red-950/70 border border-red-800/80 text-red-200 text-xs font-semibold flex items-center gap-1.5"
         >
           ${ICONS.lock}
           <span>Bloquear</span>
         </button>
       </div>
+
+      ${renderExperienceModeSelector({
+        mode: experienceMode,
+        variant: 'mobile-card',
+        allowAdvanced,
+      })}
 
       <div class="flex flex-col gap-2">
         ${
@@ -1946,7 +2144,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          canManageProducts || props.canManageCompanySettings
+          !isSimple && (canManageProducts || props.canManageCompanySettings)
             ? `<!-- Entrada Rápida (< 10 min) & Importação Excel/CSV -->
               <button
                 type="button"
@@ -1990,7 +2188,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          canManageRbac || canViewSecurityAudit
+          isAdvanced && (canManageRbac || canViewSecurityAudit)
             ? `<!-- Equipa, Funções e Segurança RBAC -->
               <button
                 type="button"
@@ -2012,7 +2210,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          canViewMaster
+          isAdvanced && canViewMaster
             ? `<!-- Dados da Empresa -->
               <button
                 type="button"
@@ -2034,7 +2232,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          props.canAccessAccountant
+          isAdvanced && props.canAccessAccountant
             ? `<!-- Modo Contabilista -->
               <button
                 type="button"
@@ -2056,7 +2254,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          canExportSaft
+          isAdvanced && canExportSaft
             ? `<!-- SAF-T (AO) XML -->
               <button
                 type="button"
@@ -2078,7 +2276,7 @@ function renderMobileMore(props: MobileOperationalProps): string {
         }
 
         ${
-          canOperateCash
+          !isSimple && canOperateCash
             ? `<!-- Fecho de Caixa -->
               <button
                 type="button"
@@ -2099,29 +2297,33 @@ function renderMobileMore(props: MobileOperationalProps): string {
             : ''
         }
 
-        <!-- Cadastrar Nova Empresa -->
-        <button
-          type="button"
-          data-action="open-new-company-modal"
-          class="bg-slate-900 hover:bg-slate-850 rounded-xl p-3.5 flex items-center justify-between border border-slate-800 text-left active:scale-[0.98]"
-        >
-          <div class="flex items-center gap-3">
-            <div class="h-8 w-8 rounded-lg bg-blue-900/60 text-blue-300 flex items-center justify-center shrink-0">
-              ${ICONS.plus}
-            </div>
-            <div>
-              <span class="text-sm font-bold text-white block">Cadastrar Nova Empresa</span>
-              <span class="text-xs text-slate-400 block">${
-                props.requiresGoogleSignInForNewCompany
-                  ? 'Requer conta Google para 2.ª empresa'
-                  : props.companiesCount
-                    ? `${props.companiesCount} empresa(s) neste terminal`
-                    : 'Criar nova empresa com NIF único'
-              }</span>
-            </div>
-          </div>
-          <span class="text-slate-500">${ICONS.chevronRight}</span>
-        </button>
+        ${
+          isAdvanced && (canViewMaster || props.canManageCompanySettings)
+            ? `<!-- Cadastrar Nova Empresa -->
+              <button
+                type="button"
+                data-action="open-new-company-modal"
+                class="bg-slate-900 hover:bg-slate-850 rounded-xl p-3.5 flex items-center justify-between border border-slate-800 text-left active:scale-[0.98]"
+              >
+                <div class="flex items-center gap-3">
+                  <div class="h-8 w-8 rounded-lg bg-blue-900/60 text-blue-300 flex items-center justify-center shrink-0">
+                    ${ICONS.plus}
+                  </div>
+                  <div>
+                    <span class="text-sm font-bold text-white block">Cadastrar Nova Empresa</span>
+                    <span class="text-xs text-slate-400 block">${
+                      props.requiresGoogleSignInForNewCompany
+                        ? 'Requer conta Google para 2.ª empresa'
+                        : props.companiesCount
+                          ? `${props.companiesCount} empresa(s) neste terminal`
+                          : 'Criar nova empresa com NIF único'
+                    }</span>
+                  </div>
+                </div>
+                <span class="text-slate-500">${ICONS.chevronRight}</span>
+              </button>`
+            : ''
+        }
 
         <!-- Sincronização Cloud -->
         <button
@@ -2943,6 +3145,7 @@ function renderMobileQuickCompanyModal(props: MobileOperationalProps): string {
 
 function renderMobileCustomerPickerModal(props: MobileOperationalProps): string {
   const { customers } = props;
+  const directCustId = getDirectCustomerIdForCompany(props.activeCompany.id);
 
   return `
     <div class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
@@ -2952,37 +3155,51 @@ function renderMobileCustomerPickerModal(props: MobileOperationalProps): string 
             ${ICONS.users}
             <span>Seleccionar Cliente</span>
           </h3>
-          <button type="button" data-action="mobile-close-modals" aria-label="Fechar janela" class="h-10 w-10 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center">
+          <button type="button" data-action="mobile-close-modals" aria-label="Fechar janela" class="h-11 w-11 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center">
             ${ICONS.close}
           </button>
         </div>
 
-        <div class="overflow-y-auto divide-y divide-slate-800/80 pr-1 max-h-[60dvh]">
-          ${customers
-            .map((c) => {
-              const isInactive = c.active === false;
-              const cType = inferCustomerType(c, getDirectCustomerIdForCompany(props.activeCompany.id));
-              return `
-            <button
-              type="button"
-              data-action="mobile-choose-customer"
-              data-customer-id="${escapeHtml(c.id)}"
-              ${isInactive ? 'disabled' : ''}
-              class="w-full p-3 text-left hover:bg-slate-800/60 disabled:opacity-45 flex items-center justify-between transition-colors"
-            >
-              <div class="min-w-0">
-                <p class="text-sm font-semibold text-white truncate">
-                  ${c.internalCode ? `<span class="text-[11px] font-mono text-slate-300 mr-1">${escapeHtml(c.internalCode)}</span>` : ''}${escapeHtml(c.name)}
-                </p>
-                <p class="text-xs text-slate-300 font-mono tabular-nums truncate">
-                  ${escapeHtml(CUSTOMER_TYPE_LABELS[cType])} · ${escapeHtml(c.nif || 'Consumidor Final')}${isInactive ? ' · Inactivo' : ''}
-                </p>
-              </div>
-              <span class="text-slate-400 shrink-0">${ICONS.chevronRight}</span>
-            </button>
-          `;
-            })
-            .join('')}
+        <button
+          type="button"
+          data-action="mobile-choose-customer"
+          data-customer-id="${escapeHtml(directCustId)}"
+          class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white flex items-center justify-between"
+        >
+          <span>Consumidor Final (Venda Directa — 1 clique)</span>
+          <span class="text-blue-400">Selecionar →</span>
+        </button>
+
+        <div class="overflow-y-auto divide-y divide-slate-800/80 pr-1 max-h-[55dvh]">
+          ${
+            customers.length === 0
+              ? `<div class="p-4 text-center text-xs text-slate-300">Nenhum cliente cadastrado. Pode avançar já como Consumidor Final acima ou cadastrar um cliente abaixo.</div>`
+              : customers
+                  .map((c) => {
+                    const isInactive = c.active === false;
+                    const cType = inferCustomerType(c, directCustId);
+                    return `
+                  <button
+                    type="button"
+                    data-action="mobile-choose-customer"
+                    data-customer-id="${escapeHtml(c.id)}"
+                    ${isInactive ? 'disabled' : ''}
+                    class="w-full min-h-[48px] p-3 text-left hover:bg-slate-800/60 disabled:opacity-45 flex items-center justify-between transition-colors"
+                  >
+                    <div class="min-w-0">
+                      <p class="text-sm font-semibold text-white truncate">
+                        ${c.internalCode ? `<span class="text-[11px] font-mono text-slate-300 mr-1">${escapeHtml(c.internalCode)}</span>` : ''}${escapeHtml(c.name)}
+                      </p>
+                      <p class="text-xs text-slate-300 font-mono tabular-nums truncate">
+                        ${escapeHtml(CUSTOMER_TYPE_LABELS[cType])} · ${escapeHtml(c.nif || 'Consumidor Final')}${isInactive ? ' · Inactivo' : ''}
+                      </p>
+                    </div>
+                    <span class="text-slate-400 shrink-0">${ICONS.chevronRight}</span>
+                  </button>
+                `;
+                  })
+                  .join('')
+          }
         </div>
 
         ${
@@ -2992,7 +3209,7 @@ function renderMobileCustomerPickerModal(props: MobileOperationalProps): string 
                   type="button"
                   data-action="mobile-open-quick-customer"
                   data-value="QUICK"
-                  class="w-full h-11 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                  class="w-full min-h-[44px] h-11 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5"
                 >
                   ${ICONS.plus}
                   <span>Cadastrar Outro Cliente</span>

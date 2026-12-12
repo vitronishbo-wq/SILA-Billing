@@ -7,6 +7,7 @@ import type {
 } from '../../src/core/fiscalTypes.ts';
 import { buildMasterProfileMap, hydrateProfileFromCloud } from '../../src/core/cloudMasterMapper.ts';
 import { resolveMemberBaseRole, resolveMemberStatus } from '../../src/core/rbac.ts';
+import { isDevSandboxCompany, isDevSandboxCompanyId } from '../../src/core/devSandbox.ts';
 import {
   DEFAULT_SETTINGS,
   DEFAULT_WAREHOUSE_ID,
@@ -290,6 +291,9 @@ export async function submitInvoiceAudit(
   companyId: string
 ): Promise<AuditInvoiceResponse> {
   const resolvedCompanyId = String(companyId || invoice.companyId || '').trim();
+  if (isDevSandboxCompanyId(resolvedCompanyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox opera isolado localmente sem auditoria remota.' };
+  }
   if (!resolvedCompanyId) {
     return { ok: false, error: 'Selecione uma empresa ativa antes de submeter auditoria.' };
   }
@@ -376,6 +380,13 @@ export async function registerCompanyBackend(
   company: CompanyRecord,
   deps: RegisterCompanyBackendDeps = {}
 ): Promise<RegisterCompanyBackendResult> {
+  if (isDevSandboxCompany(company)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'VITRONIS Dev Sandbox opera exclusivamente em modo local isolado e não é registada na Cloud.',
+    };
+  }
   const getHeaders = deps.getHeaders || getBearerHeaders;
   const fetchImpl = deps.fetchImpl || fetch;
   const baseUrl = deps.apiBase !== undefined ? deps.apiBase : API_BASE;
@@ -466,6 +477,9 @@ export async function cancelInvoiceBackend(
   invoiceId: string,
   cancelReason: string
 ): Promise<{ ok: boolean; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox opera isolado localmente.' };
+  }
   const headers = await getBearerHeaders();
   const res = await fetch(`${API_BASE}/api/companies/${encodeURIComponent(companyId)}/cancel-invoice`, {
     method: 'POST',
@@ -477,6 +491,9 @@ export async function cancelInvoiceBackend(
 
 export async function downloadCloudBackupJson(companyId: string): Promise<void> {
   const resolvedCompanyId = String(companyId || '').trim();
+  if (isDevSandboxCompanyId(resolvedCompanyId)) {
+    throw new Error('VITRONIS Dev Sandbox não sincroniza para a Cloud. Utilize a exportação local JSON/SAF-T.');
+  }
   if (!resolvedCompanyId) {
     throw new Error('Selecione uma empresa ativa para exportar o backup da Cloud.');
   }
@@ -558,6 +575,9 @@ export async function fetchPlatformAdminOverview(): Promise<AdminOverviewRespons
 export async function fetchPlatformCompanyDetails(
   companyId: string
 ): Promise<{ ok: boolean; data?: AdminCompanyDetails; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'Empresa Sandbox opera apenas localmente.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/admin/companies/${encodeURIComponent(companyId)}/details`, {
@@ -664,6 +684,9 @@ export async function updatePlatformCompanyAdmin(
   companyId: string,
   patch: { status?: CompanyOperationalStatus; planTier?: PlanTier; reason?: string }
 ): Promise<{ ok: boolean; persistedInFirestore?: boolean; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, persistedInFirestore: false, error: 'Empresa Sandbox opera apenas localmente.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/admin/companies/${encodeURIComponent(companyId)}`, {
@@ -688,6 +711,7 @@ export async function logPlatformSupportAccess(
   companyId: string,
   companyName: string
 ): Promise<void> {
+  if (isDevSandboxCompanyId(companyId)) return;
   try {
     const headers = await getBearerHeaders();
     await fetch(`${API_BASE}/api/admin/support-access`, {
@@ -716,7 +740,7 @@ export async function fetchCompanyWorkspaceBackend(companyId: string): Promise<{
   settings: AppSettings | null;
 } | null> {
   const resolvedId = String(companyId || '').trim();
-  if (!resolvedId) return null;
+  if (!resolvedId || isDevSandboxCompanyId(resolvedId)) return null;
 
   try {
     const headers = await getBearerHeaders();
@@ -1336,6 +1360,9 @@ export async function registerAgtBatchBackend(
   documents: any[],
   environment: 'HOMOLOGACAO' | 'PRODUCAO' = 'HOMOLOGACAO'
 ): Promise<{ ok: boolean; result?: any; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox: submissão AGT remota bloqueada (modo local isolado).' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/agt/invoices/register-batch`, {
@@ -1355,6 +1382,9 @@ export async function getAgtBatchStatusBackend(
   requestId: string,
   submissionGUID?: string
 ): Promise<{ ok: boolean; status?: any; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox: consulta AGT remota bloqueada.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const url = new URL(`${API_BASE}/api/agt/invoices/status/${encodeURIComponent(requestId)}`, window.location.origin);
@@ -1373,6 +1403,9 @@ export async function queryAgtDocumentBackend(
   documentNo: string,
   companyTaxID: string
 ): Promise<{ ok: boolean; queryRes?: any; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox: consulta AGT remota bloqueada.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const url = new URL(`${API_BASE}/api/agt/invoices/query/${encodeURIComponent(documentNo)}`, window.location.origin);
@@ -1390,6 +1423,9 @@ export async function validateAgtDocumentBackend(
   companyId: string,
   document: any
 ): Promise<{ ok: boolean; validation?: any; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'VITRONIS Dev Sandbox: validação AGT remota bloqueada.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/agt/invoices/validate`, {
@@ -1434,6 +1470,9 @@ export async function upsertCompanyMemberBackend(
   companyId: string,
   member: CompanyMember
 ): Promise<{ ok: boolean; persistedInFirestore?: boolean; status?: string; error?: string }> {
+  if (isDevSandboxCompanyId(companyId) || isDevSandboxCompanyId(member.companyId)) {
+    return { ok: false, persistedInFirestore: false, error: 'Empresa Sandbox isolada localmente.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/companies/${encodeURIComponent(companyId)}/members`, {
@@ -1456,6 +1495,9 @@ export async function deleteCompanyMemberBackend(
   companyId: string,
   memberId: string
 ): Promise<{ ok: boolean; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'Empresa Sandbox isolada localmente.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(
@@ -1475,6 +1517,9 @@ export async function upsertCompanyRoleBackend(
   companyId: string,
   role: CompanyRoleDefinition
 ): Promise<{ ok: boolean; error?: string }> {
+  if (isDevSandboxCompanyId(companyId) || isDevSandboxCompanyId(role.companyId)) {
+    return { ok: false, error: 'Empresa Sandbox isolada localmente.' };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/companies/${encodeURIComponent(companyId)}/roles`, {
@@ -1492,6 +1537,9 @@ export async function appendSecurityAuditBackend(
   companyId: string,
   entry: SecurityAuditEntry
 ): Promise<{ ok: boolean }> {
+  if (isDevSandboxCompanyId(companyId) || isDevSandboxCompanyId(entry.companyId)) {
+    return { ok: false };
+  }
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/companies/${encodeURIComponent(companyId)}/audit-logs`, {
@@ -1508,6 +1556,7 @@ export async function appendSecurityAuditBackend(
 export async function fetchSecurityAuditsBackend(
   companyId: string
 ): Promise<SecurityAuditEntry[]> {
+  if (isDevSandboxCompanyId(companyId)) return [];
   try {
     const headers = await getBearerHeaders();
     const res = await fetch(`${API_BASE}/api/companies/${encodeURIComponent(companyId)}/audit-logs`, {
@@ -1543,6 +1592,13 @@ export async function upsertCustomerBackend(
   } = {}
 ): Promise<UpsertCustomerBackendResult> {
   const resolvedCompanyId = String(companyId || customer.companyId || '').trim();
+  if (isDevSandboxCompanyId(resolvedCompanyId)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'VITRONIS Dev Sandbox: sincronização remota de clientes desativada.',
+    };
+  }
   if (!resolvedCompanyId) {
     return { ok: false, statusCode: 400, error: 'Empresa obrigatória.' };
   }

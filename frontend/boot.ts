@@ -10,6 +10,7 @@ import {
   verifyMemberPinHash,
   verifyOwnerPinRecoveryEligibility,
 } from '../src/core/rbac';
+import { isDevSandboxCompany } from '../src/core/devSandbox';
 import {
   canCompanySyncCloudData,
   isPlatformAdminEmail,
@@ -40,6 +41,7 @@ import { ICONS } from './ui/icons';
 import { renderTenantOnboardingView } from './ui/tenantOnboardingView';
 import {
   renderTerminalLockScreen,
+  resolveDefaultLockMember,
   syncLockPinSlotsDom,
   type OwnerPinRecoveryStep,
 } from './ui/terminalLockScreen';
@@ -162,6 +164,11 @@ export class SilaBootController {
       ]);
       this.bundle = data;
       this.bootError = null;
+      if (import.meta.env.DEV && data && isDevSandboxCompany(data.activeCompany)) {
+        void import('./dev/devSandboxPhotos')
+          .then((m) => m.seedDevSandboxProductPhotos())
+          .catch(() => null);
+      }
     } catch (err) {
       await cssReady;
       this.bootError =
@@ -447,10 +454,10 @@ export class SilaBootController {
       return;
     }
 
-    const selectedLockMember =
-      members.find((m) => m.id === this.lockSelectedMemberId) ||
-      members.find((m) => resolveMemberStatus(m) === 'active') ||
-      null;
+    const selectedLockMember = resolveDefaultLockMember(
+      members,
+      this.lockSelectedMemberId
+    );
 
     this.root.innerHTML = renderTerminalLockScreen({
       company: activeCompany,

@@ -23,6 +23,7 @@ import {
 } from '../core/fiscalTypes';
 import { validateLogoDataUrl } from '../core/companyValidator';
 import { normalizeNif } from '../core/nifValidator';
+import { isDevSandboxCompany, isDevSandboxCompanyId } from '../core/devSandbox';
 import {
   buildMasterProfileMap,
   hydrateProfileFromCloud,
@@ -166,6 +167,7 @@ export async function ensureCompanyRegisteredCloud(
   company: CompanyRecord,
   forceUpdate = false
 ): Promise<void> {
+  if (isDevSandboxCompany(company)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
@@ -243,6 +245,12 @@ export async function confirmOfficialCompanyRegistrationCloud(
   company: CompanyRecord,
   deps: ConfirmOfficialRegistrationDeps = {}
 ): Promise<{ confirmedAtIso: string; ownerUid: string; ownerEmail: string }> {
+  if (isDevSandboxCompany(company)) {
+    throw new CloudRegistrationError(
+      'VITRONIS Dev Sandbox opera exclusivamente em modo local isolado e não é registado na Cloud.',
+      403
+    );
+  }
   const user = deps.getCurrentUser ? deps.getCurrentUser() : auth.currentUser;
   if (!user || !user.uid || !user.emailVerified) {
     throw new CloudRegistrationError(
@@ -302,6 +310,7 @@ export async function upsertCompanyMemberCloud(
   company: CompanyRecord,
   member: CompanyMember
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(member.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (member.role !== 'owner' && !canCompanyInviteCloudMembers(company)) return;
@@ -397,6 +406,7 @@ export async function removeCompanyMemberCloud(
   company: CompanyRecord,
   memberIdRaw: string
 ): Promise<void> {
+  if (isDevSandboxCompany(company)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !memberIdRaw) return;
   if (!canCompanyInviteCloudMembers(company)) return;
@@ -411,6 +421,7 @@ export async function upsertCompanyRoleCloud(
   company: CompanyRecord,
   role: CompanyRoleDefinition
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(role.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (!canCompanyInviteCloudMembers(company)) return;
@@ -425,10 +436,11 @@ export async function appendSecurityAuditCloud(
   company: CompanyRecord | null,
   entry: SecurityAuditEntry
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(entry.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   const companyId = sanitizeId(entry.companyId || company?.id || '');
-  if (!companyId) return;
+  if (!companyId || isDevSandboxCompanyId(companyId)) return;
   if (company && !canCompanyInviteCloudMembers(company)) return;
   await appendSecurityAuditBackend(companyId, entry);
 }
@@ -469,6 +481,7 @@ export async function upsertProductCloud(
   isNew: boolean,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || product.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
@@ -634,6 +647,7 @@ export async function updateProductStockCloud(
   companyIdRaw: string,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(companyIdRaw)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw) return;
   if (company && !canCompanySyncCloudData(company)) return;
@@ -673,6 +687,7 @@ export async function removeProductCloud(
   companyIdRaw: string,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(companyIdRaw)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw) return;
   if (company && !canCompanySyncCloudData(company)) return;
@@ -875,12 +890,13 @@ export async function upsertCustomerCloudWithDeps(
   } = {},
   deps: UpsertCustomerCloudDeps = defaultUpsertCustomerCloudDeps
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || customer.companyId)) return;
   const user = deps.getAuthenticatedUser();
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || customer.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const customerId = sanitizeId(customer.id);
   const ownerUid = company?.ownerUid || user.uid;
@@ -1021,6 +1037,7 @@ export async function removeCustomerCloud(
   companyIdRaw: string,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(companyIdRaw)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw) return;
   if (company && !canCompanySyncCloudData(company)) return;
@@ -1048,12 +1065,13 @@ export async function createInvoiceCloud(
   invoice: InvoiceRecord,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || invoice.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || invoice.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const invoiceId = sanitizeId(invoice.id);
   const ownerUid = company?.ownerUid || user.uid;
@@ -1268,6 +1286,7 @@ export async function cancelInvoiceCloud(
   companyIdRaw: string,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(companyIdRaw)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw) return;
   if (company && !canCompanySyncCloudData(company)) return;
@@ -1295,12 +1314,13 @@ export async function upsertSettingsCloud(
   settings: AppSettings,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || settings.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || settings.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const ownerUid = company?.ownerUid || user.uid;
   if (companyId === JAIMONA_COMPANY_ID && !company?.ownerUid && !isJaimonaOwnerEmail(user.email)) {
@@ -1382,12 +1402,13 @@ export async function upsertFiscalSeriesCloud(
   series: AgtSeriesRecord,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || series.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || series.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const seriesId = sanitizeId(series.id);
   const ownerUid = company?.ownerUid || user.uid;
@@ -1454,12 +1475,13 @@ export async function upsertCashSessionCloud(
   session: CashSession,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || session.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || session.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const sessionId = sanitizeId(session.id);
   const ownerUid = company?.ownerUid || user.uid;
@@ -1561,12 +1583,13 @@ export async function createCashMovementCloud(
   movement: CashMovement,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(company?.id || movement.companyId)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const rawCompanyId = company?.id || movement.companyId || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   const companyId = sanitizeId(rawCompanyId);
   const movementId = sanitizeId(movement.id);
   const ownerUid = company?.ownerUid || user.uid;
@@ -1625,11 +1648,12 @@ export async function createStockMovementCloud(
   movement: StockMovement,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(movement.companyId || company?.id)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
   const rawCompanyId = movement.companyId || company?.id || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const companyId = sanitizeId(rawCompanyId);
@@ -1704,11 +1728,12 @@ export async function upsertSupplierCloud(
   supplier: Supplier,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(supplier.companyId || company?.id)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
   const rawCompanyId = supplier.companyId || company?.id || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const companyId = sanitizeId(rawCompanyId);
@@ -1788,6 +1813,7 @@ export async function removeSupplierCloud(
   supplierIdRaw: string,
   companyIdRaw: string
 ): Promise<void> {
+  if (isDevSandboxCompanyId(companyIdRaw)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw || !supplierIdRaw) return;
 
@@ -1815,11 +1841,12 @@ export async function upsertPurchaseCloud(
   purchase: PurchaseRecord,
   company?: CompanyRecord
 ): Promise<void> {
+  if (isDevSandboxCompany(company) || isDevSandboxCompanyId(purchase.companyId || company?.id)) return;
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
   const rawCompanyId = purchase.companyId || company?.id || '';
-  if (!rawCompanyId) return;
+  if (!rawCompanyId || isDevSandboxCompanyId(rawCompanyId)) return;
   if (company && !canCompanySyncCloudData(company)) return;
 
   const companyId = sanitizeId(rawCompanyId);
@@ -1960,10 +1987,12 @@ export async function pullCompanyFromCloud(companyIdRaw: string): Promise<{
   roles?: CompanyRoleDefinition[];
   settings: AppSettings | null;
 } | null> {
+  if (isDevSandboxCompanyId(companyIdRaw)) return null;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !companyIdRaw) return null;
 
   const companyId = sanitizeId(companyIdRaw);
+  if (isDevSandboxCompanyId(companyId)) return null;
 
   const compDocSnap = await getDoc(doc(db, 'companies', companyId)).catch(() => null);
   if (compDocSnap && compDocSnap.exists()) {
@@ -2995,6 +3024,9 @@ export async function pullOwnedCompaniesFromCloud(): Promise<CompanyRecord[]> {
     for (const linkDoc of linksSnap.docs) {
       const ld = linkDoc.data();
       const compId = sanitizeId(ld.companyId || linkDoc.id);
+      if (isDevSandboxCompanyId(compId)) {
+        continue;
+      }
       if (compId === JAIMONA_COMPANY_ID && !isJaimonaOwnerEmail(user.email)) {
         continue;
       }
@@ -3093,7 +3125,7 @@ export async function pullOwnedCompaniesFromCloud(): Promise<CompanyRecord[]> {
 }
 
 export async function pullAllFromCloud(companyId = '') {
-  if (!companyId) return null;
+  if (!companyId || isDevSandboxCompanyId(companyId)) return null;
   return pullCompanyFromCloud(companyId);
 }
 
@@ -3185,8 +3217,11 @@ export async function pullPlatformAdminOverviewClient(): Promise<AdminOverviewRe
     const userEmailsSet = new Set<string>();
     if (user.email) userEmailsSet.add(user.email.toLowerCase());
 
-    const companies: AdminCompanySummary[] = await Promise.all(
-      companiesSnap.docs.map(async (docSnap) => {
+    const companies: AdminCompanySummary[] = (
+      await Promise.all(
+        companiesSnap.docs
+          .filter((docSnap) => !isDevSandboxCompanyId(docSnap.id))
+          .map(async (docSnap) => {
         const d = docSnap.data();
         let invoiceCount = 0;
         try {
@@ -3236,7 +3271,8 @@ export async function pullPlatformAdminOverviewClient(): Promise<AdminOverviewRe
           invoiceCount,
           createdAtIso: toIsoStringSafe(d.createdAt, new Date().toISOString()),
         };
-      })
+        })
+      )
     );
 
     if (!companies.some((c) => c.id === JAIMONA_COMPANY_ID)) {
@@ -3326,6 +3362,7 @@ export async function pullPlatformAdminOverviewClient(): Promise<AdminOverviewRe
 export async function pullPlatformAdminCompanyDetailsClient(
   companyId: string
 ): Promise<AdminCompanyDetails | null> {
+  if (isDevSandboxCompanyId(companyId)) return null;
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !isPlatformAdminEmail(user.email)) return null;
   const resolvedId = sanitizeId(companyId);
@@ -3518,6 +3555,9 @@ export async function updatePlatformCompanyAdminClient(
   companyId: string,
   patch: { status?: CompanyOperationalStatus; planTier?: PlanTier; reason?: string }
 ): Promise<{ ok: boolean; error?: string }> {
+  if (isDevSandboxCompanyId(companyId)) {
+    return { ok: false, error: 'Empresa Sandbox opera apenas em modo local isolado.' };
+  }
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !isPlatformAdminEmail(user.email)) {
     return { ok: false, error: 'Acesso restrito ao Administrador Global.' };
@@ -3590,6 +3630,7 @@ export async function logPlatformSupportAccessClient(
   companyId: string,
   companyName: string
 ): Promise<void> {
+  if (isDevSandboxCompanyId(companyId)) return;
   await writePlatformAuditLogClient({
     companyId,
     companyName,

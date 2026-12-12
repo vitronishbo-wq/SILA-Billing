@@ -1,4 +1,8 @@
 import {
+  isDevSandboxCompany,
+  isDevSandboxRuntime,
+} from './devSandbox';
+import {
   CompanyMember,
   CompanyRecord,
   isJaimonaOwnerEmail,
@@ -315,6 +319,30 @@ export function evaluateTerminalAnonymousTrial(params: {
     fallbackCompanyInvoiceCount = 0,
     nowIso = new Date().toISOString(),
   } = params;
+
+  if (isDevSandboxCompany(company) && isDevSandboxRuntime()) {
+    return {
+      stage: 'REGISTERED',
+      isOfficiallyRegistered: true,
+      isExpired: false,
+      isWarning: false,
+      expiredReason: null,
+      anonTrialStartedAtIso: null,
+      effectiveNowIso: nowIso,
+      elapsedHours: 0,
+      remainingHours: ANON_TRIAL_MAX_HOURS,
+      usedDocuments: 0,
+      remainingDocuments: ANON_TRIAL_MAX_DOCUMENTS,
+      maxHours: ANON_TRIAL_MAX_HOURS,
+      maxDocuments: ANON_TRIAL_MAX_DOCUMENTS,
+      warningMessage: null,
+      blockingMessage: null,
+      hasValidGoogleSession: hasVerifiedGoogleSession(authUser),
+      hasCloudConfirmation: false,
+      requiresGoogleSignInForSecondCompany: false,
+      requiresGoogleAuthForProduction: false,
+    };
+  }
 
   const regStatus = isCompanyOfficiallyGoogleRegistered({
     company,

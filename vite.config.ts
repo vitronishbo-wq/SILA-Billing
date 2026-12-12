@@ -3,9 +3,33 @@ import path from 'path';
 import { defineConfig, type UserConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig((): UserConfig => {
+const DEV_SANDBOX_VIRTUAL_STUB_ID = '\0dev-sandbox-photos-prod-stub';
+
+function excludeDevSandboxAssetsInProd(command: 'serve' | 'build') {
+  if (command !== 'build') return null;
+  return {
+    name: 'exclude-dev-sandbox-photos-in-prod',
+    enforce: 'pre' as const,
+    resolveId(source: string) {
+      if (source === './dev/devSandboxPhotos' || source.endsWith('/dev/devSandboxPhotos')) {
+        return DEV_SANDBOX_VIRTUAL_STUB_ID;
+      }
+      return null;
+    },
+    load(id: string) {
+      if (id === DEV_SANDBOX_VIRTUAL_STUB_ID) {
+        return 'export async function seedDevSandboxProductPhotos() { return 0; }';
+      }
+      return null;
+    },
+  };
+}
+
+export default defineConfig(({ command }): UserConfig => {
+  const prodDevSandboxPlugin = excludeDevSandboxAssetsInProd(command);
   return {
     plugins: [
+      ...(prodDevSandboxPlugin ? [prodDevSandboxPlugin] : []),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',

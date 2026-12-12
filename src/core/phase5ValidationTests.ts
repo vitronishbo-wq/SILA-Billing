@@ -52,8 +52,10 @@ import {
 } from './fiscalQrGenerator.ts';
 import {
   buildInvoiceIssuerSnapshot,
+  canCompanySyncCloudData,
   createDefaultEstablishmentForCompany,
   formatIssuerAddressWithLocality,
+  hasPaidCommercialEntitlement,
   JAIMONA_COMPANY,
   JAIMONA_COMPANY_ID,
   resolveCompanyProfileFromSnapshot,
@@ -72,6 +74,16 @@ import {
   type SyncConflictRecord,
   type TaxRate,
 } from './types.ts';
+import {
+  buildDevSandboxDataset,
+  DEV_SANDBOX_COMPANY_ID,
+  DEV_SANDBOX_NIF,
+  DEV_SANDBOX_PHOTO_PRODUCT_IDS,
+  DEV_SANDBOX_TEST_PINS,
+  isDevSandboxCompany,
+  isDevSandboxCompanyId,
+  isDevSandboxRuntime,
+} from './devSandbox.ts';
 import {
   analyzePrePushSyncConflicts,
   checkDuplicateCheckoutSubmission,
@@ -2076,7 +2088,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     });
     assert(
       listHtml.includes('@container') &&
-        listHtml.includes('min-h-[30px]') &&
+        listHtml.includes('min-h-[44px]') &&
         listHtml.includes('data-action="add-to-cart"') &&
         listHtml.includes('data-id="prod_excel_1"') &&
         listHtml.includes('24.500,00 Kz') &&
@@ -2201,11 +2213,11 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         lockHtml.includes('Desbloquear Terminal') &&
         lockHtml.includes('data-action="lock-owner-recovery-open"') &&
         lockHtml.includes('data-action="signin-google"') &&
-        lockHtml.includes('data-action="select-lock-member"') &&
+        !lockHtml.includes('data-action="select-lock-member"') &&
         lockHtml.includes('data-pin-slot="0"') &&
         lockHtml.includes('data-pin-slot="5"') &&
         !lockHtml.includes('sila-pin-shake'),
-      'Ecrã de bloqueio deve manter fluxo nativo, selecção rápida em 1 toque, 6 PIN slots táteis, recuperação do proprietário e entrada Google'
+      'Ecrã de bloqueio deve manter fluxo nativo, selector dropdown limpo, 6 PIN slots táteis, recuperação do proprietário e entrada Google'
     );
 
     const shakeLockHtml = renderTerminalLockScreen({
@@ -2280,7 +2292,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     assert(
       !manyMembersLockHtml.includes('data-action="select-lock-member"') &&
         manyMembersLockHtml.includes('id="lock-screen-member-select"'),
-      'Acima de 5 operadores activos, ecrã de bloqueio deve alternar automaticamente para selector compacto'
+      'Com múltiplos operadores activos, ecrã de bloqueio deve usar sempre selector dropdown compacto sem poluição de cartões'
     );
 
     // Validação real do formato e verificação PBKDF2 do PIN único (sem fugas de credenciais)
@@ -7067,6 +7079,201 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         ncSlice.includes('incrementTerminalAnonTrialDocument') &&
         appTs.includes('await this.syncAllWithCloud(false);'),
       'Apenas emissões reais (emitCurrentInvoice / submitCreditNoteForm) devem incrementar documentos anónimos, nunca pré-visualizações/rascunhos; activação Google não deve abrir modal comercial'
+    );
+  });
+
+  await test('5.29 VITRONIS Dev Sandbox: Dataset completo ponta-a-ponta, PINs RBAC, Air-Gap Cloud e exclusão estrita de Produção', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    const ds = buildDevSandboxDataset('2026-12-11T10:00:00.000Z');
+
+    // 1. Identidade institucional & configurações de simulação
+    assert(
+      ds.company.id === DEV_SANDBOX_COMPANY_ID &&
+        ds.company.isDevSandbox === true &&
+        ds.company.profile.nif === DEV_SANDBOX_NIF &&
+        ds.company.profile.agtEnvironment === 'SIMULACAO' &&
+        ds.company.synced === false &&
+        isDevSandboxCompany(ds.company) &&
+        isDevSandboxCompanyId(ds.company.id),
+      'Empresa VITRONIS Dev Sandbox deve ter ID, flag isDevSandbox, NIF e ambiente SIMULACAO isolados'
+    );
+    assert(
+      (ds.company.profile.establishments?.length || 0) >= 2 &&
+        (ds.company.profile.warehouses?.length || 0) >= 2,
+      'Sandbox deve incluir matriz + filial e respectivos armazéns'
+    );
+
+    // 2. Equipa RBAC (Proprietário, Caixa, Gerente) e hashes PBKDF2-SHA256 dos PINs de teste
+    assert(ds.members.length === 3, 'Sandbox deve incluir 3 operadores RBAC (Proprietário, Caixa, Gerente)');
+    const rolesSet = new Set(ds.members.map((m) => m.role));
+    assert(
+      rolesSet.has('owner') && rolesSet.has('cashier') && rolesSet.has('manager'),
+      'Sandbox deve incluir perfis owner, cashier e manager'
+    );
+    assert(
+      DEV_SANDBOX_TEST_PINS.owner === '123654' &&
+        DEV_SANDBOX_TEST_PINS.cashier === '123654' &&
+        DEV_SANDBOX_TEST_PINS.manager === '123654' &&
+        validatePinFormat('123654').valid,
+      'PIN único de desenvolvimento deve ser exactamente 123654 (6 dígitos) para todos os perfis'
+    );
+    const unifiedDevHash = await hashMemberPin('123654');
+    assert(
+      (await verifyMemberPinHash(DEV_SANDBOX_TEST_PINS.owner, unifiedDevHash)) &&
+        (await verifyMemberPinHash(DEV_SANDBOX_TEST_PINS.cashier, unifiedDevHash)) &&
+        (await verifyMemberPinHash(DEV_SANDBOX_TEST_PINS.manager, unifiedDevHash)),
+      'PIN único 123654 do Sandbox deve validar deterministicamente via PBKDF2-SHA256 para todos os operadores'
+    );
+
+    // 3. Catálogo multi-taxa + IDs das 4 fotos locais
+    const prodIds = new Set(ds.products.map((p) => p.id));
+    for (const photoProdId of DEV_SANDBOX_PHOTO_PRODUCT_IDS) {
+      assert(prodIds.has(photoProdId), `Produto com foto ${photoProdId} deve existir no Sandbox`);
+    }
+    const taxRates = new Set(ds.products.map((p) => p.ivaRate));
+    assert(
+      taxRates.has(14) && taxRates.has(5) && taxRates.has(1) && taxRates.has(0),
+      'Catálogo do Sandbox deve cobrir taxas 14%, 5%, 1% e 0% (isento)'
+    );
+    assert(
+      ds.products
+        .filter((p) => p.ivaRate === 0)
+        .every(
+          (p) =>
+            Boolean(p.exemptionCode && p.exemptionCode.trim()) &&
+            Boolean(p.exemptionReason && p.exemptionReason.trim())
+        ),
+      'Produtos isentos (IVA 0%) no Sandbox devem possuir código e motivo de isenção válidos'
+    );
+
+    // 4. Clientes (Consumidor Final, Empresa, Particular, Estrangeiro), Fornecedores, Compras, Séries, Facturas e Caixa
+    const custTypes = new Set(ds.customers.map((c) => c.customerType));
+    assert(
+      custTypes.has('CONSUMIDOR_FINAL') &&
+        custTypes.has('EMPRESA') &&
+        custTypes.has('PARTICULAR') &&
+        custTypes.has('ESTRANGEIRO'),
+      'Sandbox deve incluir clientes Consumidor Final, Empresa, Particular e Estrangeiro'
+    );
+    assert(ds.suppliers.length >= 1 && ds.purchases.length >= 1, 'Sandbox deve incluir fornecedores e compras');
+    assert(
+      ds.series.some((s) => s.documentType === 'FR' && (s.status === 'U' || s.status === 'A')) &&
+        ds.series.some((s) => s.documentType === 'FA' && (s.status === 'A' || s.status === 'U')),
+      'Sandbox deve possuir séries FR e FA activas em modo simulação'
+    );
+    assert(
+      ds.invoices.some(
+        (i) => i.docType === 'FR' && i.status === 'issued' && Boolean(i.saftHash4 && i.saftHashFull)
+      ) &&
+        ds.invoices.some((i) => i.docType === 'FP' && Boolean(i.saftHash4 && i.saftHashFull)),
+      'Sandbox deve incluir Factura-Recibo e Proforma com hashes fiscais'
+    );
+    assert(
+      ds.cashSessions.some((cs) => cs.status === 'open') &&
+        ds.cashMovements.length >= 1 &&
+        ds.stockMovements.length >= 1,
+      'Sandbox deve incluir turno de caixa aberto e movimentos de caixa/stock'
+    );
+
+    // 5. Cloud Air-Gap & Protecção Comercial
+    assert(
+      canCompanySyncCloudData(ds.company) === false,
+      'Sandbox nunca pode ser elegível para sincronização com a Firestore de Produção'
+    );
+    assert(
+      hasPaidCommercialEntitlement(ds.company) === true,
+      'Sandbox deve ter acesso completo local sem modais comerciais nem bloqueios'
+    );
+
+    // 6. Runtime Gate estrito (Dev vs Produção)
+    assert(
+      isDevSandboxRuntime({ isViteDev: true }) === true &&
+        isDevSandboxRuntime({ hostname: 'ais-dev-demo123.run.app' }) === true &&
+        isDevSandboxRuntime({ hostname: 'localhost' }) === true &&
+        isDevSandboxRuntime({ hostname: 'silabilling.web.app' }) === false &&
+        isDevSandboxRuntime({ hostname: 'ais-pre-demo123.run.app' }) === false &&
+        isDevSandboxRuntime({ isViteDev: true, devSandboxFlag: 'false' }) === false,
+      'isDevSandboxRuntime deve estar activo apenas em Dev/ais-dev e estritamente desactivado em Produção/ais-pre'
+    );
+
+    // Em contexto Node (Produção/não-Dev), canViewerAccessTenant bloqueia Sandbox e ecrã de bloqueio omite dica de PINs
+    assert(
+      canViewerAccessTenant(ds.company, ds.members, null, false) === false,
+      'Fora do runtime Dev, canViewerAccessTenant deve negar acesso ao tenant Sandbox'
+    );
+    const lockHtmlOutsideDev = renderTerminalLockScreen({
+      company: ds.company,
+      companies: [ds.company],
+      members: ds.members,
+      roles: buildDefaultCompanyRoles(ds.company.id),
+      selectedMemberId: ds.members[0]!.id,
+      pinInput: '',
+      newPinConfirmInput: '',
+      isSubmitting: false,
+      errorMessage: null,
+      lockReasonMessage: null,
+      isOnline: true,
+      isSignedIn: false,
+      signedInEmail: '',
+      isPlatformAdmin: false,
+    });
+    assert(
+      !lockHtmlOutsideDev.includes('PIN dev:') &&
+        !lockHtmlOutsideDev.includes('PINs teste') &&
+        !lockHtmlOutsideDev.includes('autofocus'),
+      'Fora do runtime Dev, ecrã de bloqueio nunca deve exibir PINs de teste nem autofocus'
+    );
+
+    // 7. Contratos de Air-Gap e Tree-Shaking em cloudSync, backendApi, boot.ts e app.ts
+    const cloudSyncTs = fs.readFileSync(path.resolve(process.cwd(), 'src/services/cloudSync.ts'), 'utf8');
+    const backendApiTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/services/backendApi.ts'), 'utf8');
+    const bootTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/boot.ts'), 'utf8');
+    const appTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/app.ts'), 'utf8');
+
+    for (const fnName of [
+      'ensureCompanyRegisteredCloud',
+      'confirmOfficialCompanyRegistrationCloud',
+      'upsertCustomerCloudWithDeps',
+      'createInvoiceCloud',
+      'cancelInvoiceCloud',
+      'pullCompanyFromCloud',
+    ]) {
+      const idx = cloudSyncTs.indexOf(`export async function ${fnName}`);
+      assert(idx >= 0, `Função ${fnName} deve existir em cloudSync.ts`);
+      const bodySlice = cloudSyncTs.slice(idx, idx + 700);
+      assert(
+        bodySlice.includes('isDevSandboxCompany') || bodySlice.includes('isDevSandboxCompanyId'),
+        `${fnName} em cloudSync.ts deve conter guarda Air-Gap para VITRONIS Dev Sandbox`
+      );
+    }
+
+    for (const fnName of [
+      'submitInvoiceAudit',
+      'registerCompanyBackend',
+      'cancelInvoiceBackend',
+      'downloadCloudBackupJson',
+      'fetchCompanyWorkspaceBackend',
+      'upsertCustomerBackend',
+    ]) {
+      const idx = backendApiTs.indexOf(`export async function ${fnName}`);
+      assert(idx >= 0, `Função ${fnName} deve existir em backendApi.ts`);
+      const bodySlice = backendApiTs.slice(idx, idx + 700);
+      assert(
+        bodySlice.includes('isDevSandboxCompany') || bodySlice.includes('isDevSandboxCompanyId'),
+        `${fnName} em backendApi.ts deve conter guarda Air-Gap para VITRONIS Dev Sandbox`
+      );
+    }
+
+    assert(
+      !bootTs.includes('.jpg') &&
+        !appTs.includes('.jpg') &&
+        bootTs.includes('import.meta.env.DEV') &&
+        bootTs.includes('./dev/devSandboxPhotos') &&
+        appTs.includes('import.meta.env.DEV') &&
+        appTs.includes('./dev/devSandboxPhotos'),
+      'boot.ts e app.ts devem carregar devSandboxPhotos apenas via import() dinâmico sob import.meta.env.DEV sem importar imagens .jpg no bundle principal'
     );
   });
 

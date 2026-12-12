@@ -5,6 +5,11 @@ import {
   resolveMemberStatus,
 } from '../../src/core/rbac';
 import {
+  DEV_SANDBOX_UNIFIED_PIN,
+  isDevSandboxCompany,
+  isDevSandboxRuntime,
+} from '../../src/core/devSandbox';
+import {
   CompanyMember,
   CompanyRecord,
   CompanyRoleDefinition,
@@ -32,14 +37,41 @@ function getMemberRoleDisplayName(
   return formatRoleLabelPt(member.role);
 }
 
-function getMemberInitials(displayName: string): string {
-  const parts = String(displayName || '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length === 0) return 'OP';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]!.charAt(0)}${parts[parts.length - 1]!.charAt(0)}`.toUpperCase();
+const LOCK_SCREEN_ROLE_PRIORITY: Record<string, number> = {
+  owner: 0,
+  admin: 1,
+  manager: 2,
+  cashier: 3,
+  seller: 4,
+  warehouse: 5,
+  accountant: 6,
+};
+
+export function sortLockScreenMembers(members: ReadonlyArray<CompanyMember>): CompanyMember[] {
+  return [...members].sort((a, b) => {
+    const prioA = LOCK_SCREEN_ROLE_PRIORITY[resolveMemberBaseRole(a)] ?? 99;
+    const prioB = LOCK_SCREEN_ROLE_PRIORITY[resolveMemberBaseRole(b)] ?? 99;
+    if (prioA !== prioB) return prioA - prioB;
+    return String(a.displayName || '').localeCompare(String(b.displayName || ''), 'pt');
+  });
+}
+
+export function resolveDefaultLockMember(
+  members: ReadonlyArray<CompanyMember>,
+  selectedMemberId?: string | null
+): CompanyMember | null {
+  const activeMembers = sortLockScreenMembers(
+    members.filter((m) => resolveMemberStatus(m) === 'active')
+  );
+  if (selectedMemberId) {
+    const exact = activeMembers.find((m) => m.id === selectedMemberId);
+    if (exact) return exact;
+  }
+  return activeMembers[0] || null;
+}
+
+function getSandboxTestPinForMember(_member: CompanyMember | null): string {
+  return DEV_SANDBOX_UNIFIED_PIN;
 }
 
 const GOOGLE_G_MARK = `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -56,7 +88,6 @@ function getPinSlotClasses(
 ): { slotClass: string; dotClass: string; isFilled: boolean; isCursor: boolean } {
   const isFilled = idx < pinLength;
   const isCursor = !locked && idx === pinLength && pinLength < 6;
-  const isOptionalSlot = idx >= 4;
 
   const slotClass = [
     'sila-pin-slot relative h-12 sm:h-[52px] rounded-xl border flex items-center justify-center',
@@ -66,16 +97,12 @@ function getPinSlotClasses(
         ? 'border-blue-500/70 bg-slate-900/95'
         : isCursor
           ? 'border-slate-600 bg-slate-950/95'
-          : isOptionalSlot
-            ? 'border-dashed border-slate-800/80 bg-slate-950/55'
-            : 'border-slate-800 bg-slate-950/90',
+          : 'border-slate-800 bg-slate-950/90',
   ].join(' ');
 
   const dotClass = isFilled
     ? 'sila-pin-dot w-2.5 h-2.5 rounded-full bg-white scale-100 opacity-100 shadow-[0_0_8px_rgba(96,165,250,0.65)]'
-    : isOptionalSlot
-      ? 'sila-pin-dot w-1 h-1 rounded-full bg-slate-700/70 scale-100 opacity-60'
-      : 'sila-pin-dot w-1.5 h-1.5 rounded-full bg-slate-700/80 scale-100 opacity-75';
+    : 'sila-pin-dot w-1.5 h-1.5 rounded-full bg-slate-700/80 scale-100 opacity-75';
 
   return { slotClass, dotClass, isFilled, isCursor };
 }
@@ -150,7 +177,9 @@ export function renderTerminalLockScreen(params: {
     pinErrorShake = false,
   } = params;
 
-  const activeMembers = members.filter((m) => resolveMemberStatus(m) === 'active');
+  const activeMembers = sortLockScreenMembers(
+    members.filter((m) => resolveMemberStatus(m) === 'active')
+  );
   const selectedMember =
     activeMembers.find((m) => m.id === selectedMemberId) ||
     activeMembers[0] ||
@@ -172,67 +201,13 @@ export function renderTerminalLockScreen(params: {
   const agtEnvLabel =
     company.profile.agtEnvironment === 'PRODUCAO' ? 'Produção AGT' : 'Simulação';
   const connectivityLabel = isOnline ? 'Ligado' : 'Offline';
-  const useQuickChips = activeMembers.length > 0 && activeMembers.length <= 5;
+  const isSandboxDev = isDevSandboxRuntime() && isDevSandboxCompany(company);
   const sanitizedPinLength = Math.max(0, Math.min(6, String(pinInput || '').length));
-
-  const quickChipsHtml = useQuickChips
-    ? `<div
-        role="radiogroup"
-        aria-label="Seleccionar operador"
-        class="grid ${activeMembers.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} gap-2"
-      >
-        ${activeMembers
-          .map((m, idx) => {
-            const isSelected = selectedMember?.id === m.id;
-            const mLock = isPinCurrentlyLocked(m);
-            const roleLabel = getMemberRoleDisplayName(m, roles);
-            const initials = getMemberInitials(m.displayName);
-            const spanFull =
-              activeMembers.length > 1 && activeMembers.length % 2 === 1 && idx === 0
-                ? 'col-span-2'
-                : '';
-
-            const btnStateClass = isSelected
-              ? 'border-blue-500/80 bg-blue-950/35 text-white shadow-[inset_0_1px_0_rgba(96,165,250,0.2)]'
-              : mLock.locked
-                ? 'border-amber-900/60 bg-slate-950/60 text-slate-300 hover:border-amber-700/70'
-                : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:bg-slate-900/90 hover:text-white';
-
-            const avatarStateClass = mLock.locked
-              ? 'bg-amber-950/70 border-amber-700/60 text-amber-200'
-              : isSelected
-                ? 'bg-blue-600/25 border-blue-400/50 text-blue-200'
-                : 'bg-slate-900 border-slate-700/80 text-slate-300';
-
-            const secondaryText = mLock.locked
-              ? `Bloqueado · ${mLock.remainingSeconds}s`
-              : roleLabel;
-
-            return `<button
-              type="button"
-              role="radio"
-              aria-checked="${isSelected ? 'true' : 'false'}"
-              data-action="select-lock-member"
-              data-id="${escapeHtml(m.id)}"
-              class="${spanFull} min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center gap-2.5 transition-colors duration-150 ${btnStateClass}"
-            >
-              <span class="w-8 h-8 rounded-lg border text-xs font-bold font-mono flex items-center justify-center shrink-0 ${avatarStateClass}">
-                ${escapeHtml(initials)}
-              </span>
-              <span class="min-w-0 flex-1">
-                <span class="block text-sm font-semibold truncate leading-tight">${escapeHtml(m.displayName)}</span>
-                <span class="block text-xs ${mLock.locked ? 'text-amber-300' : isSelected ? 'text-blue-200/80' : 'text-slate-400'} truncate mt-0.5 tabular-nums">${escapeHtml(secondaryText)}</span>
-              </span>
-            </button>`;
-          })
-          .join('')}
-      </div>`
-    : '';
 
   const memberSelectHtml = `<select
     id="lock-screen-member-select"
     aria-label="Operador"
-    ${useQuickChips ? 'class="sr-only" tabindex="-1"' : 'class="w-full h-11 px-3 rounded-xl bg-slate-950 border border-slate-700 text-sm font-medium text-white focus:outline-none focus:border-blue-500"'}
+    class="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-700/90 hover:border-slate-600 text-sm font-medium text-white focus:outline-none focus:border-blue-500 transition-colors"
   >
     ${activeMembers
       .map((m) => {
@@ -283,7 +258,7 @@ export function renderTerminalLockScreen(params: {
                 ? `<select
                     id="lock-screen-company-select"
                     aria-label="Seleccionar empresa"
-                    class="h-8 max-w-[290px] px-2.5 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-slate-700 text-sm font-semibold text-white focus:outline-none focus:border-blue-500 truncate"
+                    class="h-8 max-w-[340px] sm:max-w-[360px] px-2.5 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-slate-700 text-sm font-semibold text-white focus:outline-none focus:border-blue-500 truncate"
                   >
                     ${companies
                       .map(
@@ -307,6 +282,12 @@ export function renderTerminalLockScreen(params: {
             <span>${escapeHtml(agtEnvLabel)}</span>
             <span aria-hidden="true">·</span>
             <span>${escapeHtml(connectivityLabel)}</span>
+            ${
+              isSandboxDev
+                ? `<span aria-hidden="true">·</span>
+                   <span class="text-blue-300/90 font-medium">Sandbox Dev</span>`
+                : ''
+            }
             ${
               isPlatformAdmin
                 ? `<span aria-hidden="true">·</span>
@@ -332,16 +313,8 @@ export function renderTerminalLockScreen(params: {
               ? `<div class="p-3 rounded-xl border border-red-900/60 bg-red-950/40 text-sm text-red-200 leading-relaxed">
                   Nenhum operador activo neste terminal. Contacte o Proprietário ou entre com a conta Google autorizada.
                 </div>`
-              : `<div class="space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <label for="lock-screen-member-select" class="block text-xs font-semibold tracking-wide text-slate-400">Operador</label>
-                    ${
-                      useQuickChips && activeMembers.length > 1
-                        ? `<span class="hidden sm:inline text-[11px] text-slate-500">Toque para alternar</span>`
-                        : ''
-                    }
-                  </div>
-                  ${quickChipsHtml}
+              : `<div class="space-y-1.5">
+                  <label for="lock-screen-member-select" class="block text-xs font-semibold tracking-wide text-slate-400">Operador</label>
                   ${memberSelectHtml}
                 </div>`
           }
@@ -525,7 +498,14 @@ export function renderTerminalLockScreen(params: {
                     <form data-form="terminal-unlock-form" novalidate class="space-y-4 pt-1 border-t border-slate-800/70">
                       <input type="hidden" name="memberId" value="${escapeHtml(selectedMember.id)}" />
                       <div>
-                        <label for="terminal-unlock-pin-input" class="block text-xs font-semibold tracking-wide text-slate-400 mb-2">Introduza o seu PIN (4 a 6 dígitos)</label>
+                        <div class="flex items-center justify-between gap-2 mb-2">
+                          <label for="terminal-unlock-pin-input" class="block text-xs font-semibold tracking-wide text-slate-400">Introduza o seu PIN (4 a 6 dígitos)</label>
+                          ${
+                            isSandboxDev
+                              ? `<span class="text-[11px] font-mono text-blue-300/90 tabular-nums whitespace-nowrap shrink-0">PIN dev: ${escapeHtml(getSandboxTestPinForMember(selectedMember))}</span>`
+                              : ''
+                          }
+                        </div>
                         <div id="lock-pin-slots-shell" class="relative ${pinErrorShake ? 'sila-pin-shake' : ''}">
                           <input
                             type="password"

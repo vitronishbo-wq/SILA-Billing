@@ -1,0 +1,896 @@
+import { calculateInvoiceTotals } from './billingEngine.ts';
+import type { AgtDocumentType, AgtSeriesRecord } from './fiscalTypes.ts';
+import {
+  buildInvoiceIssuerSnapshot,
+  type AppSettings,
+  type CashMovement,
+  type CashSession,
+  type CompanyMember,
+  type CompanyRecord,
+  type Customer,
+  getDirectCustomerIdForCompany,
+  type InvoiceRecord,
+  normalizeCompanyNif,
+  type Product,
+  type PurchaseRecord,
+  type StockMovement,
+  type Supplier,
+  VITRONIS_INSTITUTIONAL,
+} from './types.ts';
+
+export const DEV_SANDBOX_COMPANY_ID = 'comp_dev_sandbox';
+export const DEV_SANDBOX_NIF = '5999999990';
+export const DEV_SANDBOX_OWNER_EMAIL = 'sandbox@vitronis.dev.local';
+
+export const DEV_SANDBOX_UNIFIED_PIN = '123654';
+export const DEV_SANDBOX_PIN_SEED_VERSION = 2;
+
+export const DEV_SANDBOX_TEST_PINS = {
+  owner: DEV_SANDBOX_UNIFIED_PIN,
+  cashier: DEV_SANDBOX_UNIFIED_PIN,
+  manager: DEV_SANDBOX_UNIFIED_PIN,
+} as const;
+
+export const DEV_SANDBOX_PHOTO_PRODUCT_IDS = [
+  'dev_prod_agua',
+  'dev_prod_oleo',
+  'dev_prod_arroz',
+  'dev_prod_cafe',
+] as const;
+
+export function isDevSandboxCompanyId(companyId?: string | null): boolean {
+  return String(companyId || '').trim() === DEV_SANDBOX_COMPANY_ID;
+}
+
+export function isDevSandboxCompany(
+  company?: Pick<CompanyRecord, 'id' | 'isDevSandbox'> | null
+): boolean {
+  return Boolean(
+    company && (company.isDevSandbox === true || isDevSandboxCompanyId(company.id))
+  );
+}
+
+export interface DevSandboxRuntimeOverride {
+  isViteDev?: boolean;
+  devSandboxFlag?: string;
+  hostname?: string;
+}
+
+/**
+ * Garante isolamento estrito entre Desenvolvimento e Produção:
+ * - Em build de produção (`vite build` / Firebase Hosting / domínios finais), retorna `false`.
+ * - Activo apenas em `import.meta.env.DEV`, flag explícita `VITE_DEV_SANDBOX === 'true'`,
+ *   ou ambiente de preview local (`localhost`, `127.0.0.1`, `ais-dev-*`).
+ */
+export function isDevSandboxRuntime(override?: DevSandboxRuntimeOverride): boolean {
+  if (override) {
+    if (override.devSandboxFlag === 'false') return false;
+    if (override.isViteDev === true || override.devSandboxFlag === 'true') return true;
+    const host = String(override.hostname || '').trim().toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host.startsWith('ais-dev-');
+  }
+
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as unknown as { env?: Record<string, unknown> }).env
+      : undefined;
+
+  if (metaEnv && metaEnv.VITE_DEV_SANDBOX === 'false') {
+    return false;
+  }
+  if (metaEnv && (metaEnv.DEV === true || metaEnv.VITE_DEV_SANDBOX === 'true')) {
+    return true;
+  }
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const host = window.location.hostname.trim().toLowerCase();
+    if (host.startsWith('ais-dev-')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface DevSandboxDataset {
+  company: CompanyRecord;
+  settings: AppSettings;
+  members: CompanyMember[];
+  products: Product[];
+  customers: Customer[];
+  suppliers: Supplier[];
+  purchases: PurchaseRecord[];
+  series: AgtSeriesRecord[];
+  invoices: InvoiceRecord[];
+  cashSessions: CashSession[];
+  cashMovements: CashMovement[];
+  stockMovements: StockMovement[];
+}
+
+export function buildDevSandboxDataset(nowIso = new Date().toISOString()): DevSandboxDataset {
+  const currentYear = Number(nowIso.slice(0, 4)) || new Date().getFullYear();
+  const seriesCode = `A${currentYear}`;
+
+  const company: CompanyRecord = {
+    id: DEV_SANDBOX_COMPANY_ID,
+    isDevSandbox: true,
+    normalizedNif: normalizeCompanyNif(DEV_SANDBOX_NIF),
+    profile: {
+      legalName: 'VITRONIS DEV LAB – COMÉRCIO E SERVIÇOS DEMO, LDA',
+      shortName: 'VITRONIS LAB (DEV)',
+      legalNature: 'LDA',
+      cae: '47110',
+      commercialRegistry: 'RC-DEV-2026/001',
+      shareCapital: '5.000.000,00 Kz',
+      tagline: 'Ambiente de Desenvolvimento · Dados Fictícios',
+      nif: DEV_SANDBOX_NIF,
+      taxRegime: 'GERAL',
+      taxOffice: 'Repartição Fiscal do Huambo (Sandbox)',
+      defaultExemptionCode: 'M10',
+      agtEnvironment: 'SIMULACAO',
+      address: 'Av. Independência, N.º 100 · Zona Sandbox',
+      municipality: 'Huambo',
+      province: 'Huambo',
+      cityCountry: 'Huambo - Angola',
+      country: 'AO',
+      phone: '+244 923 000 100',
+      mobile: '+244 948 323 383',
+      whatsapp: '+244 948 323 383',
+      email: DEV_SANDBOX_OWNER_EMAIL,
+      billingEmail: 'faturacao@vitronis.dev.local',
+      website: VITRONIS_INSTITUTIONAL.websiteUrl,
+      showLogoOnPos: true,
+      showLogoOnA4: true,
+      bankName1: 'BAI',
+      iban1: 'AO06.0040.0000.9999.0000.1019.9',
+      accountHolder1: 'VITRONIS DEV LAB, LDA',
+      multicaixaExpressPhone: '923000100',
+      defaultPaymentTermsDays: 30,
+      establishments: [
+        {
+          id: 'est_dev_matriz',
+          code: '001',
+          name: 'Loja Matriz — Huambo',
+          isHeadquarters: true,
+          address: 'Av. Independência, N.º 100 · Cidade Alta',
+          municipality: 'Huambo',
+          province: 'Huambo',
+          phone: '+244 923 000 100',
+          email: 'matriz@vitronis.dev.local',
+          defaultCashierCode: '01',
+          defaultWarehouseId: 'wh_dev_principal',
+          active: true,
+        },
+        {
+          id: 'est_dev_filial',
+          code: '002',
+          name: 'Filial Luanda — Talatona',
+          isHeadquarters: false,
+          address: 'Rua do Comércio, Via S8 · Talatona',
+          municipality: 'Talatona',
+          province: 'Luanda',
+          phone: '+244 923 000 200',
+          email: 'talatona@vitronis.dev.local',
+          defaultCashierCode: '02',
+          defaultWarehouseId: 'wh_dev_talatona',
+          active: true,
+        },
+      ],
+      warehouses: [
+        {
+          id: 'wh_dev_principal',
+          code: 'ARM-01',
+          name: 'Armazém Central Huambo',
+          establishmentId: 'est_dev_matriz',
+          address: 'Av. Independência, N.º 100',
+          active: true,
+        },
+        {
+          id: 'wh_dev_talatona',
+          code: 'ARM-02',
+          name: 'Depósito Talatona',
+          establishmentId: 'est_dev_filial',
+          address: 'Talatona, Luanda',
+          active: true,
+        },
+      ],
+      defaultEstablishmentId: 'est_dev_matriz',
+      legalRepresentativeName: 'Eng. Carlos Vitronis (Dev)',
+      legalRepresentativeRole: 'Gerente',
+      legalRepresentativePhone: '+244 948 323 383',
+      accountantName: 'Ana Contabilidade (Dev)',
+      accountantOcpcaNumber: 'OCPCA-0001-DEV',
+      accountantEmail: 'contabilidade@vitronis.dev.local',
+    },
+    status: 'active',
+    plan: {
+      planTier: 'PROFISSIONAL',
+      commercialActive: true,
+      maxUsers: null,
+      maxInvoicesPerMonth: null,
+      updatedAtIso: nowIso,
+    },
+    baseSequence: 0,
+    allowManagerCancel: true,
+    ownerEmail: DEV_SANDBOX_OWNER_EMAIL,
+    termsAcceptedVersion: VITRONIS_INSTITUTIONAL.termsVersion,
+    termsAcceptedAtIso: nowIso,
+    syncState: 'synced',
+    synced: false,
+    createdAtIso: nowIso,
+    updatedAtIso: nowIso,
+  };
+
+  const settings: AppSettings = {
+    companyId: DEV_SANDBOX_COMPANY_ID,
+    company: { ...company.profile },
+    defaultCashier: '01',
+    defaultOperator: 'Proprietário (Dev)',
+    defaultFormat: 'POS',
+    defaultDocType: 'FR',
+    defaultNotes: 'Documento emitido em Ambiente de Desenvolvimento (VITRONIS Dev Sandbox).',
+    autoPrintOnEmit: false,
+    defaultEstablishmentId: 'est_dev_matriz',
+    agtEnvironment: 'SIMULACAO',
+    hidePromotionalFooter: false,
+    allowCashierPriceEdit: true,
+    maxCashierDiscountPct: 10,
+    inactivityLockMinutes: 30,
+    privacyPolicyAcceptedVersion: VITRONIS_INSTITUTIONAL.termsVersion,
+    privacyPolicyAcceptedAtIso: nowIso,
+    syncState: 'synced',
+    synced: false,
+    updatedAtIso: nowIso,
+  };
+
+  const members: CompanyMember[] = [
+    {
+      id: `${DEV_SANDBOX_COMPANY_ID}_owner_dev`,
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      uid: 'dev_uid_owner',
+      email: DEV_SANDBOX_OWNER_EMAIL,
+      emailLower: DEV_SANDBOX_OWNER_EMAIL,
+      phone: '+244 923 000 100',
+      displayName: 'Proprietário (Dev)',
+      role: 'owner',
+      roleId: 'role_owner',
+      establishmentIds: [],
+      authorizedCashiers: [],
+      status: 'active',
+      allowInvoiceCancel: true,
+      active: true,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: `${DEV_SANDBOX_COMPANY_ID}_cashier_dev`,
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      uid: 'dev_uid_cashier',
+      email: 'marta.caixa@vitronis.dev.local',
+      emailLower: 'marta.caixa@vitronis.dev.local',
+      phone: '+244 923 000 102',
+      displayName: 'Marta Caixa',
+      role: 'cashier',
+      roleId: 'role_cashier',
+      establishmentIds: ['est_dev_matriz'],
+      authorizedCashiers: ['01'],
+      status: 'active',
+      allowInvoiceCancel: false,
+      active: true,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: `${DEV_SANDBOX_COMPANY_ID}_manager_dev`,
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      uid: 'dev_uid_manager',
+      email: 'paulo.gestor@vitronis.dev.local',
+      emailLower: 'paulo.gestor@vitronis.dev.local',
+      phone: '+244 923 000 103',
+      displayName: 'Paulo Gestor',
+      role: 'manager',
+      roleId: 'role_manager',
+      establishmentIds: [],
+      authorizedCashiers: [],
+      status: 'active',
+      allowInvoiceCancel: true,
+      active: true,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const products: Product[] = [
+    {
+      id: 'dev_prod_agua',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00001',
+      barcode: '5601001000011',
+      name: 'Água Mineral Pura 1,5L',
+      productType: 'P',
+      category: 'Bebidas',
+      unit: 'un',
+      costPrice: 400,
+      price: 650,
+      ivaRate: 14,
+      exemptionReason: '',
+      active: true,
+      trackStock: true,
+      stockQty: 120,
+      minStockQty: 24,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_oleo',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00002',
+      barcode: '5601001000028',
+      name: 'Óleo Vegetal Refinado 1L',
+      productType: 'P',
+      category: 'Mercearia',
+      unit: 'un',
+      costPrice: 1550,
+      price: 2150,
+      ivaRate: 5,
+      exemptionReason: '',
+      active: true,
+      trackStock: true,
+      stockQty: 48,
+      minStockQty: 12,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_arroz',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00003',
+      barcode: '5601001000035',
+      name: 'Arroz Agulha Saco 25kg',
+      productType: 'P',
+      category: 'Mercearia',
+      unit: 'pct',
+      costPrice: 15800,
+      price: 19500,
+      ivaRate: 5,
+      exemptionReason: '',
+      active: true,
+      trackStock: true,
+      stockQty: 18,
+      minStockQty: 5,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_cafe',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00004',
+      barcode: '5601001000042',
+      name: 'Café Torrado em Grão 1kg',
+      productType: 'P',
+      category: 'Cafetaria',
+      unit: 'kg',
+      costPrice: 5900,
+      price: 8900,
+      ivaRate: 14,
+      exemptionReason: '',
+      active: true,
+      trackStock: true,
+      stockQty: 26,
+      minStockQty: 6,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_kit',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00005',
+      barcode: '5601001000059',
+      name: 'Kit Primeiros Socorros (Isento)',
+      productType: 'P',
+      category: 'Geral',
+      unit: 'cx',
+      costPrice: 4100,
+      price: 6400,
+      ivaRate: 0,
+      exemptionCode: 'M10',
+      exemptionReason: 'Isento nos termos da Lei do IVA (Cesta Básica)',
+      active: true,
+      trackStock: true,
+      stockQty: 14,
+      minStockQty: 5,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_serv',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00006',
+      name: 'Instalação e Suporte Técnico POS',
+      productType: 'S',
+      category: 'Serviços',
+      unit: 'serv',
+      costPrice: 12000,
+      price: 35000,
+      ivaRate: 14,
+      exemptionReason: '',
+      active: true,
+      trackStock: false,
+      stockQty: 999,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_prod_farinha',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      code: '00007',
+      barcode: '5601001000073',
+      name: 'Farinha de Trigo 50kg (Cabinda 1%)',
+      productType: 'P',
+      category: 'Mercearia',
+      unit: 'pct',
+      costPrice: 20500,
+      price: 24000,
+      ivaRate: 1,
+      exemptionReason: '',
+      active: true,
+      trackStock: true,
+      stockQty: 7,
+      minStockQty: 10,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const directCustId = getDirectCustomerIdForCompany(DEV_SANDBOX_COMPANY_ID);
+  const customers: Customer[] = [
+    {
+      id: directCustId,
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      customerType: 'CONSUMIDOR_FINAL',
+      active: true,
+      name: 'Consumidor Final',
+      nif: '999999999',
+      normalizedNif: '999999999',
+      countryCode: 'AO',
+      province: 'Huambo',
+      municipality: 'Huambo',
+      locality: 'Huambo - Angola',
+      address: 'Venda a Balcão — Huambo - Angola',
+      phone: '',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_cust_empresa',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      internalCode: 'CLI-0001',
+      customerType: 'EMPRESA',
+      active: true,
+      name: 'Supermercado Horizonte, Lda',
+      nif: '5412008890',
+      normalizedNif: '5412008890',
+      countryCode: 'AO',
+      province: 'Huambo',
+      municipality: 'Huambo',
+      locality: 'Huambo - Angola',
+      address: 'Rua Norton de Matos, N.º 45 · Huambo',
+      phone: '+244 923 410 220',
+      email: 'compras@horizonte.dev.ao',
+      creditLimit: 500000,
+      paymentTerms: '30_DIAS',
+      hasCreditAccount: true,
+      bankName: 'BFA',
+      bankIban: 'AO06.0006.0000.5555.1234.1011.2',
+      representativeName: 'João Manuel',
+      representativePhone: '+244 923 410 221',
+      notes: 'Cliente empresarial fictício com factura fiscal emitida (testa imutabilidade do NIF).',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_cust_particular',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      internalCode: 'CLI-0002',
+      customerType: 'PARTICULAR',
+      active: true,
+      name: 'Ana Bela Mateus',
+      nif: '004512890LA042',
+      normalizedNif: '004512890LA042',
+      countryCode: 'AO',
+      province: 'Huambo',
+      municipality: 'Huambo',
+      locality: 'Huambo - Angola',
+      address: 'Bairro Santo António · Casa 18',
+      phone: '+244 944 812 300',
+      email: 'ana.mateus@dev.ao',
+      notes: 'Cliente singular com apenas Proforma emitida (testa que FP não bloqueia edição de NIF).',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_cust_estrangeiro',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      internalCode: 'CLI-0003',
+      customerType: 'ESTRANGEIRO',
+      active: true,
+      name: 'Atlas Logistics Europe BV',
+      nif: 'NL854129011B01',
+      normalizedNif: 'NL:NL854129011B01',
+      countryCode: 'NL',
+      foreignTaxId: 'NL854129011B01',
+      locality: 'Amsterdam - Países Baixos',
+      address: 'Keizersgracht 420 · 1016 GC Amsterdam',
+      phone: '+31 20 555 0199',
+      email: 'ap@atlas-dev.eu',
+      paymentTerms: '15_DIAS',
+      notes: 'Cliente estrangeiro fictício para validar país + NIF estrangeiro.',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const suppliers: Supplier[] = [
+    {
+      id: 'dev_sup_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      name: 'Distribuidora Planalto, Lda',
+      nif: '5401992201',
+      phone: '+244 923 800 400',
+      email: 'vendas@planalto.dev.ao',
+      address: 'Zona Industrial do Huambo, Lote 14',
+      locality: 'Huambo - Angola',
+      contactPerson: 'Mateus Soma',
+      iban: 'AO06.0040.0000.3333.4444.1011.8',
+      paymentTermsDays: 30,
+      notes: 'Fornecedor grossista alimentar fictício.',
+      active: true,
+      synced: false,
+      syncState: 'synced',
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_sup_2',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      name: 'TechnoSupply Angola, SA',
+      nif: '5488201105',
+      phone: '+244 912 330 900',
+      email: 'pedidos@technosupply.dev.ao',
+      address: 'Via Expressa · Kilamba Kiaxi',
+      locality: 'Luanda - Angola',
+      contactPerson: 'Carla Mendes',
+      paymentTermsDays: 15,
+      notes: 'Fornecedor fictício de equipamentos e consumíveis.',
+      active: true,
+      synced: false,
+      syncState: 'synced',
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const purchases: PurchaseRecord[] = [
+    {
+      id: 'dev_pur_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      number: `COM-${currentYear}/0001`,
+      supplierInvoiceRef: 'FT-PL-2026/089',
+      supplierId: 'dev_sup_1',
+      supplierName: 'Distribuidora Planalto, Lda',
+      supplierNif: '5401992201',
+      issuedAtIso: nowIso,
+      lines: [
+        {
+          productId: 'dev_prod_agua',
+          code: '00001',
+          name: 'Água Mineral Pura 1,5L',
+          unit: 'un',
+          qty: 60,
+          unitCost: 400,
+          total: 24000,
+        },
+        {
+          productId: 'dev_prod_arroz',
+          code: '00003',
+          name: 'Arroz Agulha Saco 25kg',
+          unit: 'pct',
+          qty: 10,
+          unitCost: 15800,
+          total: 158000,
+        },
+      ],
+      totalAmount: 182000,
+      amountPaid: 182000,
+      amountDue: 0,
+      paymentMethod: 'Transferência',
+      warehouseId: 'wh_dev_principal',
+      updateStock: true,
+      notes: 'Compra inicial de reposição (Sandbox Dev).',
+      operator: 'Proprietário (Dev)',
+      status: 'recorded',
+      synced: false,
+      syncState: 'synced',
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const docTypes: AgtDocumentType[] = ['FR', 'FA', 'FT', 'TV', 'NC', 'RC'];
+  const series: AgtSeriesRecord[] = docTypes.map((docType) => {
+    const usedOne = docType === 'FR';
+    return {
+      id: `${DEV_SANDBOX_COMPANY_ID}_${seriesCode}_${currentYear}_${docType}`,
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      seriesCode,
+      seriesYear: currentYear,
+      documentType: docType,
+      firstDocumentNumber: 1,
+      lastDocumentNumber: usedOne ? 1 : 0,
+      status: usedOne ? 'U' : 'A',
+      environment: 'SIMULACAO',
+      establishmentId: 'est_dev_matriz',
+      establishmentCode: '001',
+      agtAuthorizationCode: `AGT-SIM-${currentYear}-${docType}`,
+      requestedAtIso: nowIso,
+      authorizedAtIso: nowIso,
+      notes: 'Série de simulação pré-carregada (VITRONIS Dev Sandbox).',
+    };
+  });
+
+  const issuerSnapshot = buildInvoiceIssuerSnapshot(company.profile, {
+    companyId: DEV_SANDBOX_COMPANY_ID,
+    establishment: company.profile.establishments![0]!,
+    capturedAtIso: nowIso,
+  });
+
+  const frTotals = calculateInvoiceTotals([
+    {
+      productId: 'dev_prod_agua',
+      code: '00001',
+      description: 'Água Mineral Pura 1,5L',
+      unit: 'un',
+      qty: 6,
+      unitPrice: 650,
+      discountPct: 0,
+      ivaRate: 14,
+    },
+    {
+      productId: 'dev_prod_oleo',
+      code: '00002',
+      description: 'Óleo Vegetal Refinado 1L',
+      unit: 'un',
+      qty: 2,
+      unitPrice: 2150,
+      discountPct: 0,
+      ivaRate: 5,
+    },
+    {
+      productId: 'dev_prod_cafe',
+      code: '00004',
+      description: 'Café Torrado em Grão 1kg',
+      unit: 'kg',
+      qty: 1,
+      unitPrice: 8900,
+      discountPct: 0,
+      ivaRate: 14,
+    },
+  ]);
+
+  const fpTotals = calculateInvoiceTotals([
+    {
+      productId: 'dev_prod_serv',
+      code: '00006',
+      description: 'Instalação e Suporte Técnico POS',
+      unit: 'serv',
+      qty: 1,
+      unitPrice: 35000,
+      discountPct: 0,
+      ivaRate: 14,
+    },
+  ]);
+
+  const invoices: InvoiceRecord[] = [
+    {
+      id: 'dev_inv_fr_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      number: `FR ${seriesCode}/000001`,
+      docType: 'FR',
+      issuedAtIso: nowIso,
+      cashier: '01',
+      operator: 'Proprietário (Dev)',
+      paymentMethod: 'Multicaixa',
+      customerId: 'dev_cust_empresa',
+      customerName: 'Supermercado Horizonte, Lda',
+      customerNif: '5412008890',
+      customerLocality: 'Huambo - Angola',
+      customerType: 'EMPRESA',
+      customerCountryCode: 'AO',
+      customerAddress: 'Rua Norton de Matos, N.º 45 · Huambo',
+      customerPhone: '+244 923 410 220',
+      customerEmail: 'compras@horizonte.dev.ao',
+      merchandiseTotal: frTotals.merchandiseTotal,
+      discountTotal: frTotals.discountTotal,
+      taxBase14: frTotals.taxBase14,
+      taxAmount14: frTotals.taxAmount14,
+      taxBaseReduced: frTotals.taxBaseReduced,
+      taxAmountReduced: frTotals.taxAmountReduced,
+      taxBase0: frTotals.taxBase0,
+      taxAmount0: frTotals.taxAmount0,
+      taxTotal: frTotals.taxTotal,
+      grandTotal: frTotals.grandTotal,
+      amountInWords: frTotals.amountInWords,
+      issuerSnapshot,
+      establishmentId: 'est_dev_matriz',
+      establishmentCode: '001',
+      establishmentName: 'Loja Matriz — Huambo',
+      seriesCode,
+      seriesEnvironment: 'SIMULACAO',
+      agtAuthorizationCode: `AGT-SIM-${currentYear}-FR`,
+      atcud: `AGT-SIM-${currentYear}-FR-1`,
+      saftHash4: 'DEV1',
+      saftHashFull: 'DEV_SANDBOX_RSA_SIG_SAMPLE_FR_000001',
+      sessionId: 'dev_cash_sess_1',
+      amountReceived: frTotals.grandTotal,
+      initialAmountReceived: frTotals.grandTotal,
+      changeAmount: 0,
+      initialChangeAmount: 0,
+      amountDue: 0,
+      transferReference: 'MCX-DEV-0001',
+      notes: 'Factura-Recibo de demonstração (VITRONIS Dev Sandbox).',
+      status: 'issued',
+      lines: frTotals.lines,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+    {
+      id: 'dev_inv_fp_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      number: `FP ${seriesCode}/000001`,
+      docType: 'FP',
+      issuedAtIso: nowIso,
+      cashier: '01',
+      operator: 'Proprietário (Dev)',
+      paymentMethod: 'Transferência',
+      customerId: 'dev_cust_particular',
+      customerName: 'Ana Bela Mateus',
+      customerNif: '004512890LA042',
+      customerLocality: 'Huambo - Angola',
+      customerType: 'PARTICULAR',
+      customerCountryCode: 'AO',
+      customerAddress: 'Bairro Santo António · Casa 18',
+      customerPhone: '+244 944 812 300',
+      customerEmail: 'ana.mateus@dev.ao',
+      merchandiseTotal: fpTotals.merchandiseTotal,
+      discountTotal: fpTotals.discountTotal,
+      taxBase14: fpTotals.taxBase14,
+      taxAmount14: fpTotals.taxAmount14,
+      taxBase0: fpTotals.taxBase0,
+      taxAmount0: fpTotals.taxAmount0,
+      taxTotal: fpTotals.taxTotal,
+      grandTotal: fpTotals.grandTotal,
+      amountInWords: fpTotals.amountInWords,
+      issuerSnapshot,
+      establishmentId: 'est_dev_matriz',
+      establishmentCode: '001',
+      establishmentName: 'Loja Matriz — Huambo',
+      seriesCode,
+      seriesEnvironment: 'SIMULACAO',
+      agtAuthorizationCode: `AGT-SIM-${currentYear}-FP`,
+      atcud: `AGT-SIM-${currentYear}-FP-1`,
+      saftHash4: 'DEV2',
+      saftHashFull: 'DEV_SANDBOX_RSA_SIG_SAMPLE_FP_000001',
+      amountReceived: 0,
+      changeAmount: 0,
+      amountDue: fpTotals.grandTotal,
+      notes: 'Proforma de demonstração — não bloqueia alterações ao NIF do cliente.',
+      status: 'issued',
+      lines: fpTotals.lines,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const cashSessions: CashSession[] = [
+    {
+      id: 'dev_cash_sess_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      cashier: '01',
+      operator: 'Proprietário (Dev)',
+      openedByUid: 'dev_uid_owner',
+      status: 'open',
+      openingFloat: 50000,
+      openingNotes: 'Fundo de maneio inicial (Sandbox Dev)',
+      openedAtIso: nowIso,
+      salesCash: 0,
+      salesMulticaixa: frTotals.grandTotal,
+      salesTransfer: 0,
+      salesCredit: 0,
+      reforcosTotal: 25000,
+      invoiceCount: 1,
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    },
+  ];
+
+  const cashMovements: CashMovement[] = [
+    {
+      id: 'dev_cash_mov_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      sessionId: 'dev_cash_sess_1',
+      cashier: '01',
+      operator: 'Proprietário (Dev)',
+      type: 'REFORCO',
+      entryKind: 'MOVIMENTO_CAIXA',
+      amount: 25000,
+      paymentMethod: 'Dinheiro',
+      reason: 'Reforço de trocos de abertura (Sandbox)',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+    },
+  ];
+
+  const stockMovements: StockMovement[] = [
+    {
+      id: 'dev_stk_mov_1',
+      companyId: DEV_SANDBOX_COMPANY_ID,
+      productId: 'dev_prod_agua',
+      productCode: '00001',
+      productName: 'Água Mineral Pura 1,5L',
+      unit: 'un',
+      type: 'SAIDA_VENDA',
+      direction: 'OUT',
+      qty: 6,
+      previousStock: 126,
+      newStock: 120,
+      unitCost: 400,
+      warehouseId: 'wh_dev_principal',
+      reason: `Venda ${seriesCode}/000001`,
+      invoiceId: 'dev_inv_fr_1',
+      invoiceNumber: `FR ${seriesCode}/000001`,
+      operator: 'Proprietário (Dev)',
+      synced: false,
+      syncState: 'synced',
+      createdAtIso: nowIso,
+    },
+  ];
+
+  return {
+    company,
+    settings,
+    members,
+    products,
+    customers,
+    suppliers,
+    purchases,
+    series,
+    invoices,
+    cashSessions,
+    cashMovements,
+    stockMovements,
+  };
+}

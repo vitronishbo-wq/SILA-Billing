@@ -16,10 +16,21 @@ import {
 import {
   buildDefaultCompanyRoles,
   formatRoleLabelPt,
+  hashMemberPin,
   normalizeLegacyMember,
   resolveMemberBaseRole,
   resolveMemberStatus,
 } from '../core/rbac';
+import {
+  buildDevSandboxDataset,
+  DEV_SANDBOX_COMPANY_ID,
+  DEV_SANDBOX_PIN_SEED_VERSION,
+  DEV_SANDBOX_TEST_PINS,
+  DEV_SANDBOX_UNIFIED_PIN,
+  type DevSandboxRuntimeOverride,
+  isDevSandboxCompany,
+  isDevSandboxRuntime,
+} from '../core/devSandbox';
 import { seriesStorage } from '../core/seriesManager';
 import { generateUniqueEntityId } from '../core/terminalId';
 import {
@@ -1076,6 +1087,9 @@ export function canViewerAccessTenant(
   viewer?: WorkspaceViewerIdentity | null,
   hasLegacyV1Upgrade = false
 ): boolean {
+  if (isDevSandboxCompany(company)) {
+    return isDevSandboxRuntime();
+  }
   const emailLower = String(viewer?.email || '').trim().toLowerCase();
   const uid = String(viewer?.uid || '').trim();
   const supportCompanyId = String(viewer?.supportCompanyId || '').trim();
@@ -1198,6 +1212,148 @@ export async function ensureJaimonaSeedTenantPresent(options?: {
   });
 }
 
+async function wipeDevSandboxLocalData(): Promise<void> {
+  await deleteFromStore('companies', DEV_SANDBOX_COMPANY_ID).catch(() => null);
+
+  const companyScopedStores = [
+    'products',
+    'customers',
+    'invoices',
+    'cash_sessions',
+    'cash_movements',
+    'stock_movements',
+    'suppliers',
+    'purchases',
+    'company_members',
+    'company_roles',
+    'security_audit_logs',
+    'sync_queue',
+  ] as const;
+
+  for (const storeName of companyScopedStores) {
+    const rows = await getAllByCompanyIndex<{ id: string; companyId?: string }>(
+      storeName,
+      DEV_SANDBOX_COMPANY_ID
+    ).catch(() => []);
+    if (rows.length > 0) {
+      await deleteBatchFromStore(
+        storeName,
+        rows.map((r) => r.id)
+      ).catch(() => null);
+    }
+  }
+
+  await deleteProductPhotosByIndexSafe('by_company', [DEV_SANDBOX_COMPANY_ID]);
+
+  const metaKeys = [
+    `app_settings:${DEV_SANDBOX_COMPANY_ID}`,
+    `pos_draft:${DEV_SANDBOX_COMPANY_ID}`,
+    `suspended_sales:${DEV_SANDBOX_COMPANY_ID}`,
+    `sync_conflicts:${DEV_SANDBOX_COMPANY_ID}`,
+    `sync_baselines:${DEV_SANDBOX_COMPANY_ID}`,
+    `committed_ops:${DEV_SANDBOX_COMPANY_ID}`,
+    'dev_sandbox_pin_seed_version',
+  ];
+  for (const key of metaKeys) {
+    await deleteFromStore('meta', key).catch(() => null);
+  }
+}
+
+export async function ensureDevSandboxTenantPresent(options?: {
+  forceReset?: boolean;
+  runtimeOverride?: DevSandboxRuntimeOverride;
+}): Promise<boolean> {
+  if (!isDevSandboxRuntime(options?.runtimeOverride)) {
+    return false;
+  }
+
+  const existing = await getFromStore<CompanyRecord>('companies', DEV_SANDBOX_COMPANY_ID);
+  if (existing && !options?.forceReset) {
+    const existingSeries = seriesStorage.loadSeries(DEV_SANDBOX_COMPANY_ID);
+    if (existingSeries.length === 0) {
+      const ds = buildDevSandboxDataset();
+      seriesStorage.saveSeries(DEV_SANDBOX_COMPANY_ID, ds.series);
+    }
+    const seedMeta = await getFromStore<{ key: string; value: number }>(
+      'meta',
+      'dev_sandbox_pin_seed_version'
+    );
+    if (seedMeta?.value !== DEV_SANDBOX_PIN_SEED_VERSION) {
+      const unifiedHash = await hashMemberPin(DEV_SANDBOX_UNIFIED_PIN).catch(() => undefined);
+      if (unifiedHash) {
+        const existingMembers = await getAllByCompanyIndex<CompanyMember>(
+          'company_members',
+          DEV_SANDBOX_COMPANY_ID
+        );
+        const nowIso = new Date().toISOString();
+        if (existingMembers.length > 0) {
+          await putBatchInStore(
+            'company_members',
+            existingMembers.map((m) => ({
+              ...m,
+              pinHash: unifiedHash,
+              pinUpdatedAtIso: nowIso,
+              pinFailedAttempts: 0,
+              pinLockedUntilIso: undefined,
+              updatedAtIso: nowIso,
+            }))
+          );
+        }
+        await putInStore('meta', {
+          key: 'dev_sandbox_pin_seed_version',
+          value: DEV_SANDBOX_PIN_SEED_VERSION,
+        });
+      }
+    }
+    return false;
+  }
+
+  if (options?.forceReset) {
+    await wipeDevSandboxLocalData();
+  }
+
+  const dataset = buildDevSandboxDataset();
+  const nowIso = dataset.company.createdAtIso;
+  const unifiedHash = await hashMemberPin(DEV_SANDBOX_UNIFIED_PIN).catch(() => undefined);
+
+  const membersWithPins: CompanyMember[] = dataset.members.map((m) => ({
+    ...m,
+    ...(unifiedHash ? { pinHash: unifiedHash, pinUpdatedAtIso: nowIso } : {}),
+  }));
+
+  await putInStore('companies', dataset.company);
+  await putInStore('meta', {
+    key: `app_settings:${DEV_SANDBOX_COMPANY_ID}`,
+    value: dataset.settings,
+  });
+  await putBatchInStore('company_roles', buildDefaultCompanyRoles(DEV_SANDBOX_COMPANY_ID));
+  await putBatchInStore('company_members', membersWithPins);
+  await putBatchInStore('products', dataset.products);
+  await putBatchInStore('customers', dataset.customers);
+  await putBatchInStore('suppliers', dataset.suppliers);
+  await putBatchInStore('purchases', dataset.purchases);
+  await putBatchInStore('invoices', dataset.invoices);
+  await putBatchInStore('cash_sessions', dataset.cashSessions);
+  await putBatchInStore('cash_movements', dataset.cashMovements);
+  await putBatchInStore('stock_movements', dataset.stockMovements);
+  seriesStorage.saveSeries(DEV_SANDBOX_COMPANY_ID, dataset.series);
+  await putInStore('meta', {
+    key: 'dev_sandbox_pin_seed_version',
+    value: DEV_SANDBOX_PIN_SEED_VERSION,
+  });
+
+  return true;
+}
+
+export async function resetDevSandboxTenant(options?: {
+  runtimeOverride?: DevSandboxRuntimeOverride;
+}): Promise<boolean> {
+  return ensureDevSandboxTenantPresent({
+    forceReset: true,
+    runtimeOverride: options?.runtimeOverride,
+  });
+}
+
 async function ensureMulticompanyInitialized(viewer?: WorkspaceViewerIdentity | null): Promise<void> {
   const seededMeta = await getFromStore<{ key: string; value: boolean }>('meta', 'seeded');
 
@@ -1222,6 +1378,9 @@ async function ensureMulticompanyInitialized(viewer?: WorkspaceViewerIdentity | 
       if (isExplicitJaimonaOwner) {
         await ensureJaimonaSeedTenantPresent({ markSeedAsSynced: true });
         await putInStore('meta', { key: 'active_company_id', value: JAIMONA_COMPANY_ID });
+      } else if (isDevSandboxRuntime()) {
+        await ensureDevSandboxTenantPresent();
+        await putInStore('meta', { key: 'active_company_id', value: DEV_SANDBOX_COMPANY_ID });
       } else {
         await putInStore('meta', { key: 'active_company_id', value: '' });
       }
@@ -1439,7 +1598,7 @@ async function ensureTerminalAnonTrialForCompany(
   fallbackInvoiceCount: number,
   nowIso = new Date().toISOString()
 ): Promise<AnonymousTerminalTrialRecord | null> {
-  if (!company?.id || company.id === UNASSIGNED_TENANT_RECORD.id) {
+  if (!company?.id || company.id === UNASSIGNED_TENANT_RECORD.id || isDevSandboxCompany(company)) {
     return loadMergedTerminalAnonTrial(nowIso);
   }
 
@@ -1509,6 +1668,8 @@ export async function loadCompanyWorkspace(
   );
   if (isJaimonaOwner || isAdminInspectingJaimona) {
     await ensureJaimonaSeedTenantPresent({ markSeedAsSynced: true });
+  } else if (isDevSandboxRuntime()) {
+    await ensureDevSandboxTenantPresent();
   }
 
   const [allCompaniesRaw, allMembersRaw, backupMeta, migrationMeta] = await Promise.all([
@@ -1932,8 +2093,11 @@ export async function registerNewCompanyLocal(
   const hasVerifiedGoogle = Boolean(
     input.ownerUid && input.hasVerifiedGoogleAuth !== false
   );
+  const nonSandboxCompaniesCount = existingCompaniesList.filter(
+    (c) => !isDevSandboxCompany(c)
+  ).length;
   const terminalAllowance = canStartAdditionalCompanyOnTerminal({
-    existingCompaniesCount: existingCompaniesList.length,
+    existingCompaniesCount: nonSandboxCompaniesCount,
     trial: existingTerminalTrial,
     authUser: hasVerifiedGoogle
       ? {
@@ -2741,4 +2905,6 @@ export const localDb = {
       // ignore
     }
   },
+  ensureDevSandboxTenantPresent,
+  resetDevSandboxTenant,
 };
