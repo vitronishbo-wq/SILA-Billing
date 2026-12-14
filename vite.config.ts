@@ -37,6 +37,7 @@ export default defineConfig(({ command }): UserConfig => {
           'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
+          'lock-hero-backdrop.webp',
         ],
         manifest: {
           id: '/',
@@ -90,6 +91,7 @@ export default defineConfig(({ command }): UserConfig => {
             'icon.svg',
             'apple-touch-icon.png',
             'pwa-192x192.png',
+            'lock-hero-backdrop.webp',
             'assets/index-*.js',
             'assets/types-*.js',
             'assets/styles-*.css',

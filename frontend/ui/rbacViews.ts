@@ -84,7 +84,9 @@ export {
   renderTerminalLockScreen,
   resolveDefaultLockMember,
   sortLockScreenMembers,
+  syncLockPillarContextDom,
   syncLockPinSlotsDom,
+  type LockPillarKey,
   type OwnerPinRecoveryStep,
 } from './terminalLockScreen';
 

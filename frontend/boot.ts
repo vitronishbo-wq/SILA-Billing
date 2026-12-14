@@ -42,7 +42,9 @@ import { renderTenantOnboardingView } from './ui/tenantOnboardingView';
 import {
   renderTerminalLockScreen,
   resolveDefaultLockMember,
+  syncLockPillarContextDom,
   syncLockPinSlotsDom,
+  type LockPillarKey,
   type OwnerPinRecoveryStep,
 } from './ui/terminalLockScreen';
 import type {
@@ -71,6 +73,7 @@ export class SilaBootController {
   private lockOwnerRecoveryVerifiedAtMs = 0;
   private lockOwnerRecoveryVerifiedCompanyId: string | null = null;
   private lockPinErrorShake = false;
+  private pinnedLockPillar: LockPillarKey | null = null;
 
   // Handoff para a app operacional completa
   private fullApp: SilaBillingApp | null = null;
@@ -81,6 +84,26 @@ export class SilaBootController {
 
   private readonly onClickBound = (e: MouseEvent) => {
     void this.handleClick(e);
+  };
+  private readonly onMouseOverBound = (e: MouseEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-action="select-lock-pillar"]'
+    );
+    if (target) {
+      const key = target.dataset.value as LockPillarKey | undefined;
+      if (key === 'empresas' || key === 'negocios' || key === 'informais') {
+        syncLockPillarContextDom(key);
+      }
+    }
+  };
+  private readonly onMouseOutBound = (e: MouseEvent) => {
+    const fromBtn = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-action="select-lock-pillar"]'
+    );
+    if (!fromBtn) return;
+    const related = e.relatedTarget as HTMLElement | null;
+    if (related && related.closest('[data-action="select-lock-pillar"]')) return;
+    syncLockPillarContextDom(this.pinnedLockPillar);
   };
   private readonly onInputBound = (e: Event) => {
     this.handleInput(e);
@@ -137,6 +160,8 @@ export class SilaBootController {
     }
 
     this.root.addEventListener('click', this.onClickBound);
+    this.root.addEventListener('mouseover', this.onMouseOverBound);
+    this.root.addEventListener('mouseout', this.onMouseOutBound);
     this.root.addEventListener('input', this.onInputBound);
     this.root.addEventListener('change', this.onChangeBound);
     this.root.addEventListener('submit', this.onSubmitBound);
@@ -242,6 +267,8 @@ export class SilaBootController {
       this.authUnsubscribe = null;
     }
     this.root.removeEventListener('click', this.onClickBound);
+    this.root.removeEventListener('mouseover', this.onMouseOverBound);
+    this.root.removeEventListener('mouseout', this.onMouseOutBound);
     this.root.removeEventListener('input', this.onInputBound);
     this.root.removeEventListener('change', this.onChangeBound);
     this.root.removeEventListener('submit', this.onSubmitBound);
@@ -587,6 +614,13 @@ export class SilaBootController {
     const value = target.dataset.value || '';
 
     switch (action) {
+      case 'select-lock-pillar': {
+        if (value === 'empresas' || value === 'negocios' || value === 'informais') {
+          this.pinnedLockPillar = this.pinnedLockPillar === value ? null : value;
+          syncLockPillarContextDom(this.pinnedLockPillar);
+        }
+        break;
+      }
       case 'select-lock-member': {
         if (!id) break;
         this.lockSelectedMemberId = id;

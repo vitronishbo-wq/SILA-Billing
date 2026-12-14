@@ -55,14 +55,65 @@
   }
 
   .sila-vault-card {
-    background: linear-gradient(180deg, rgba(15, 23, 42, 0.94) 0%, rgba(10, 17, 32, 0.97) 100%);
+    background: linear-gradient(180deg, rgba(10, 25, 62, 0.80) 0%, rgba(5, 16, 44, 0.90) 100%);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
     box-shadow:
-      0 24px 56px -24px rgba(2, 6, 23, 0.9),
-      0 0 0 1px rgba(148, 163, 184, 0.08);
+      0 28px 64px -20px rgba(1, 6, 20, 0.92),
+      inset 0 1px 0 rgba(125, 211, 252, 0.22),
+      0 0 0 1px rgba(59, 130, 246, 0.16);
+  }
+
+  .sila-lock-stage {
+    background:
+      radial-gradient(ellipse 64% 58% at 50% 44%, rgba(22, 82, 201, 0.26) 0%, rgba(3, 13, 36, 0) 72%),
+      radial-gradient(circle at 86% 24%, rgba(14, 165, 233, 0.14) 0%, rgba(3, 13, 36, 0) 52%),
+      linear-gradient(135deg, #041336 0%, #030d24 54%, #02091b 100%);
+  }
+
+  .sila-lock-backdrop-img {
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 32%, rgba(0, 0, 0, 0.45) 48%, transparent 62%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 32%, rgba(0, 0, 0, 0.45) 48%, transparent 62%);
+  }
+
+  .sila-lock-cta {
+    background: linear-gradient(180deg, #1b88ff 0%, #0b6ef3 52%, #0657d0 100%);
+    box-shadow:
+      0 12px 28px -10px rgba(14, 116, 255, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+
+  .sila-lock-cta:hover:not(:disabled) {
+    background: linear-gradient(180deg, #2d95ff 0%, #157aff 52%, #0963e4 100%);
+    box-shadow:
+      0 16px 32px -10px rgba(29, 132, 255, 0.78),
+      inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  }
+
+  .sila-lock-pillar {
+    transition: transform 170ms cubic-bezier(0.16, 1, 0.3, 1), border-color 170ms cubic-bezier(0.16, 1, 0.3, 1), background-color 170ms cubic-bezier(0.16, 1, 0.3, 1), color 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .sila-lock-pillar[aria-pressed="true"] .sila-lock-pillar-icon {
+    border-color: rgba(56, 189, 248, 0.65);
+    background-color: rgba(14, 116, 255, 0.22);
+    box-shadow: 0 8px 22px -10px rgba(56, 189, 248, 0.65);
+    transform: translateY(-2px);
+  }
+
+  .sila-lock-pillar[aria-pressed="true"] .sila-lock-pillar-label {
+    color: #ffffff;
   }
 
   .sila-pin-slot {
-    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .sila-pin-slot[data-filled="true"] {
+    transform: translateY(-1px);
+    box-shadow:
+      0 6px 16px -8px rgba(37, 99, 235, 0.6),
+      inset 0 1px 0 rgba(147, 197, 253, 0.18);
   }
 
   .sila-pin-dot {
@@ -70,9 +121,9 @@
   }
 
   .sila-pin-input:focus ~ .sila-pin-grid [data-pin-slot][data-cursor="true"] {
-    border-color: rgba(59, 130, 246, 0.85);
-    background-color: rgba(15, 23, 42, 0.95);
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+    border-color: rgba(56, 189, 248, 0.9);
+    background-color: rgba(9, 24, 58, 0.95);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28), 0 8px 20px -10px rgba(14, 165, 233, 0.55);
   }
 
   .sila-pin-input:focus ~ .sila-pin-grid [data-pin-slot][data-cursor="true"] .sila-pin-caret {
@@ -99,8 +150,13 @@
 
   @media (prefers-reduced-motion: reduce) {
     .sila-pin-slot,
-    .sila-pin-dot {
+    .sila-pin-dot,
+    .sila-lock-pillar {
       transition: none;
+    }
+    .sila-pin-slot[data-filled="true"],
+    .sila-lock-pillar[aria-pressed="true"] .sila-lock-pillar-icon {
+      transform: none;
     }
     .sila-pin-input:focus ~ .sila-pin-grid [data-pin-slot][data-cursor="true"] .sila-pin-caret {
       animation: none;

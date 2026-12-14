@@ -404,6 +404,7 @@ import {
   renderTenantOnboardingView,
 } from './ui/multicompanyModals';
 import {
+  LockPillarKey,
   OwnerPinRecoveryStep,
   RbacPanelTab,
   renderPrivacyPolicyModal,
@@ -411,6 +412,7 @@ import {
   renderRbacTeamSection,
   renderTerminalLockScreen,
   resolveDefaultLockMember,
+  syncLockPillarContextDom,
   syncLockPinSlotsDom,
 } from './ui/rbacViews';
 import type {
@@ -544,6 +546,26 @@ function parseDecimalInput(raw: string): number {
   return Number.isFinite(parsed) ? roundKz(parsed) : Number.NaN;
 }
 
+const POS_AUTO_PREVIEW_STORAGE_KEY = 'sila_pos_auto_preview_before_emit_v1';
+
+function readPosAutoPreviewPreference(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(POS_AUTO_PREVIEW_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePosAutoPreviewPreference(enabled: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(POS_AUTO_PREVIEW_STORAGE_KEY, enabled ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 function formatStorageErrorPt(err: unknown, entityLabel: string): string {
   const detail = err instanceof Error ? err.message : String(err || '');
   if (/quota/i.test(detail)) {
@@ -593,8 +615,12 @@ export class SilaBillingApp {
   private catalogViewMode: CatalogViewMode = readCatalogViewModePreference();
   private posPreviewExpanded = false;
   private posPreviewAutoOpenedOnEmit = false;
+  private posAutoPreviewBeforeEmit = readPosAutoPreviewPreference();
+  private pendingAutoPreviewEmitMode: 'save' | 'print' | null = null;
   private mobilePreviewOpen = false;
+  private pinnedLockPillar: LockPillarKey | null = null;
   private cart: CartDraftItem[] = [];
+  private expandedCartProductIds = new Set<string>();
   private globalDiscountPct = 0;
   private globalDiscountInput = '';
   private selectedCustomerId = 'cust_direct';
@@ -630,6 +656,7 @@ export class SilaBillingApp {
   private showOptionsDrawer = false;
   private showHeaderUtilitiesMenu = false;
   private showPosActionsMenu = false;
+  private showPosCashMenu = false;
   private suspendedSales: SuspendedSale[] = [];
   private showSuspendedDrawer = false;
   private confirmRemoveCartProductId: string | null = null;
@@ -1604,6 +1631,9 @@ export class SilaBillingApp {
     this.lastEmitted = null;
     this.posPreviewExpanded = false;
     this.posPreviewAutoOpenedOnEmit = false;
+    this.pendingAutoPreviewEmitMode = null;
+    this.showPosCashMenu = false;
+    this.expandedCartProductIds.clear();
     this.mobilePreviewOpen = false;
     this.previewDraftTimestampIso = null;
     this.lastAuditHash = '';
@@ -2040,9 +2070,11 @@ export class SilaBillingApp {
     writeUiExperienceModePreference(nextMode);
     this.posPreviewExpanded = false;
     this.posPreviewAutoOpenedOnEmit = false;
+    this.pendingAutoPreviewEmitMode = null;
     this.mobilePreviewOpen = false;
     this.showHeaderUtilitiesMenu = false;
     this.showPosActionsMenu = false;
+    this.showPosCashMenu = false;
     if (!isModuleVisibleInExperienceMode(this.activeModule, nextMode)) {
       this.activeModule = this.getFirstAllowedModuleForMode(nextMode);
       if (this.activeModule === 'NEW_POS') this.previewFormat = 'POS';
@@ -2129,6 +2161,8 @@ export class SilaBillingApp {
     this.showCompanyDropdown = false;
     this.showHeaderUtilitiesMenu = false;
     this.showPosActionsMenu = false;
+    this.showPosCashMenu = false;
+    this.pendingAutoPreviewEmitMode = null;
     this.whatsappShareDraft = null;
     this.showFinancialIntelligenceModal = false;
     this.showContextualHelpModal = false;
@@ -4535,6 +4569,8 @@ export class SilaBillingApp {
     this.showCompanyDropdown = false;
     this.showHeaderUtilitiesMenu = false;
     this.showPosActionsMenu = false;
+    this.showPosCashMenu = false;
+    this.pendingAutoPreviewEmitMode = null;
     this.render();
 
     if (
@@ -5011,6 +5047,28 @@ export class SilaBillingApp {
 
     // Event Delegation Centralizada + Atalhos Globais / Leitor de Código de Barras
     this.root.addEventListener('click', (e) => this.handleClick(e));
+    this.root.addEventListener('mouseover', (e) => {
+      if (!this.isTerminalLocked()) return;
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-action="select-lock-pillar"]'
+      );
+      if (target) {
+        const key = target.dataset.value as LockPillarKey | undefined;
+        if (key === 'empresas' || key === 'negocios' || key === 'informais') {
+          syncLockPillarContextDom(key);
+        }
+      }
+    });
+    this.root.addEventListener('mouseout', (e) => {
+      if (!this.isTerminalLocked()) return;
+      const fromBtn = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-action="select-lock-pillar"]'
+      );
+      if (!fromBtn) return;
+      const related = e.relatedTarget as HTMLElement | null;
+      if (related && related.closest('[data-action="select-lock-pillar"]')) return;
+      syncLockPillarContextDom(this.pinnedLockPillar);
+    });
     this.root.addEventListener('input', (e) => this.handleInput(e));
     this.root.addEventListener('change', (e) => this.handleChange(e));
     this.root.addEventListener('submit', (e) => this.handleSubmit(e));
@@ -6100,6 +6158,10 @@ export class SilaBillingApp {
         this.showPosActionsMenu = false;
         changed = true;
       }
+      if (this.showPosCashMenu && !rawEl.closest('[data-pos-cash-menu-zone]')) {
+        this.showPosCashMenu = false;
+        changed = true;
+      }
       if (changed) {
         this.render();
       }
@@ -6140,6 +6202,13 @@ export class SilaBillingApp {
 
     switch (action) {
       // ===== BLOQUEIO DO TERMINAL PARTILHADO, PRIVACIDADE & RBAC =====
+      case 'select-lock-pillar': {
+        if (value === 'empresas' || value === 'negocios' || value === 'informais') {
+          this.pinnedLockPillar = this.pinnedLockPillar === value ? null : value;
+          syncLockPillarContextDom(this.pinnedLockPillar);
+        }
+        break;
+      }
       case 'select-lock-member': {
         if (!id) break;
         this.lockSelectedMemberId = id;
@@ -7504,12 +7573,54 @@ export class SilaBillingApp {
         this.showHeaderUtilitiesMenu = !this.showHeaderUtilitiesMenu;
         this.showCompanyDropdown = false;
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
         this.render();
         break;
       }
       case 'toggle-pos-actions-menu': {
         this.showPosActionsMenu = !this.showPosActionsMenu;
         this.showHeaderUtilitiesMenu = false;
+        this.showPosCashMenu = false;
+        this.render();
+        break;
+      }
+      case 'toggle-pos-cash-menu': {
+        this.showPosCashMenu = !this.showPosCashMenu;
+        this.showPosActionsMenu = false;
+        this.showHeaderUtilitiesMenu = false;
+        this.render();
+        break;
+      }
+      case 'toggle-cart-item-details': {
+        if (!id) break;
+        if (this.expandedCartProductIds.has(id)) {
+          this.expandedCartProductIds.delete(id);
+        } else {
+          this.expandedCartProductIds.add(id);
+        }
+        this.render();
+        break;
+      }
+      case 'toggle-pos-auto-preview': {
+        this.posAutoPreviewBeforeEmit = !this.posAutoPreviewBeforeEmit;
+        writePosAutoPreviewPreference(this.posAutoPreviewBeforeEmit);
+        this.render();
+        break;
+      }
+      case 'confirm-auto-preview-emit': {
+        if (this.isCompanySuspended()) return;
+        if (this.blockActionForExpiredTrial()) return;
+        const mode = this.pendingAutoPreviewEmitMode || 'print';
+        this.pendingAutoPreviewEmitMode = null;
+        const autoPrint = mode === 'print' || this.settings.autoPrintOnEmit;
+        await this.emitCurrentInvoice(autoPrint);
+        break;
+      }
+      case 'cancel-auto-preview-emit': {
+        this.pendingAutoPreviewEmitMode = null;
+        this.posPreviewExpanded = false;
+        this.posPreviewAutoOpenedOnEmit = false;
+        if (this.mobilePane === 'PREVIEW') this.mobilePane = 'CART';
         this.render();
         break;
       }
@@ -7529,6 +7640,7 @@ export class SilaBillingApp {
         this.showCompanyDropdown = false;
         this.showHeaderUtilitiesMenu = false;
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
         if (mod === 'NEW_POS') this.previewFormat = 'POS';
         if (mod === 'NEW_A4') this.previewFormat = 'A4';
         if (mod === 'CASH') {
@@ -7629,8 +7741,12 @@ export class SilaBillingApp {
       }
       case 'toggle-pos-preview': {
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
         this.posPreviewExpanded = !this.posPreviewExpanded;
         this.posPreviewAutoOpenedOnEmit = false;
+        if (!this.posPreviewExpanded) {
+          this.pendingAutoPreviewEmitMode = null;
+        }
         if (this.posPreviewExpanded) {
           void this.ensureDocumentRendererMod().then(() => {
             if (this.posPreviewExpanded) this.render();
@@ -7640,9 +7756,10 @@ export class SilaBillingApp {
         break;
       }
       case 'close-pos-preview': {
-        if (this.posPreviewExpanded) {
+        if (this.posPreviewExpanded || this.pendingAutoPreviewEmitMode) {
           this.posPreviewExpanded = false;
           this.posPreviewAutoOpenedOnEmit = false;
+          this.pendingAutoPreviewEmitMode = null;
           this.render();
         }
         break;
@@ -7750,6 +7867,7 @@ export class SilaBillingApp {
       }
       case 'remove-cart-item': {
         this.confirmRemoveCartProductId = null;
+        if (id) this.expandedCartProductIds.delete(id);
         this.cart = this.cart.filter((c) => c.productId !== id);
         this.scheduleDraftSave();
         this.render();
@@ -7852,6 +7970,7 @@ export class SilaBillingApp {
       }
       case 'clear-pos': {
         this.cart = [];
+        this.expandedCartProductIds.clear();
         this.refreshCartOperationId();
         this.globalDiscountPct = 0;
         this.globalDiscountInput = '';
@@ -7864,6 +7983,7 @@ export class SilaBillingApp {
         this.lastEmitted = null;
         this.posPreviewExpanded = false;
         this.posPreviewAutoOpenedOnEmit = false;
+        this.pendingAutoPreviewEmitMode = null;
         this.mobilePreviewOpen = false;
         this.lastAuditHash = '';
         void this.flushDraftNow();
@@ -7894,6 +8014,7 @@ export class SilaBillingApp {
         this.suspendedSales = [entry, ...this.suspendedSales].slice(0, 25);
         await localDb.saveSuspendedSales(this.suspendedSales, this.activeCompany.id);
         this.cart = [];
+        this.expandedCartProductIds.clear();
         this.refreshCartOperationId();
         this.globalDiscountPct = 0;
         this.globalDiscountInput = '';
@@ -7906,6 +8027,8 @@ export class SilaBillingApp {
         this.returnOriginInvoice = null;
         await this.flushDraftNow();
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
+        this.pendingAutoPreviewEmitMode = null;
         this.showScannerFeedback('Venda colocada em espera. Caixa livre para próximo cliente.', false);
         this.render();
         break;
@@ -8064,7 +8187,24 @@ export class SilaBillingApp {
       case 'emit-invoice': {
         if (this.isCompanySuspended()) return;
         if (this.blockActionForExpiredTrial()) return;
-        const autoPrint = value === 'print' || this.settings.autoPrintOnEmit;
+        const requestedMode: 'save' | 'print' = value === 'print' ? 'print' : 'save';
+        if (
+          this.posAutoPreviewBeforeEmit &&
+          !this.posPreviewExpanded &&
+          this.cart.length > 0
+        ) {
+          this.pendingAutoPreviewEmitMode = requestedMode;
+          this.posPreviewExpanded = true;
+          this.posPreviewAutoOpenedOnEmit = false;
+          this.mobilePane = 'PREVIEW';
+          void this.ensureDocumentRendererMod().then(() => {
+            if (this.posPreviewExpanded) this.render();
+          });
+          this.render();
+          break;
+        }
+        this.pendingAutoPreviewEmitMode = null;
+        const autoPrint = requestedMode === 'print' || this.settings.autoPrintOnEmit;
         await this.emitCurrentInvoice(autoPrint);
         break;
       }
@@ -9328,6 +9468,7 @@ export class SilaBillingApp {
         if (!this.hasPerm('cash_own_shift') && !this.hasPerm('cash_all_shifts')) return;
         if (!this.posQuickCashPanel && this.blockActionForExpiredTrial()) return;
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
         const p = value as 'OPEN' | 'REFORCO' | 'SANGRIA';
         if (!p || this.posQuickCashPanel === p) {
           this.posQuickCashPanel = null;
@@ -11487,6 +11628,7 @@ export class SilaBillingApp {
         this.showCompanyDropdown ||
         this.showHeaderUtilitiesMenu ||
         this.showPosActionsMenu ||
+        this.showPosCashMenu ||
         this.showCustomerPicker ||
         this.showQuickCustomerForm ||
         this.showQuickProductForm ||
@@ -11519,6 +11661,7 @@ export class SilaBillingApp {
         this.showCompanyDropdown = false;
         this.showHeaderUtilitiesMenu = false;
         this.showPosActionsMenu = false;
+        this.showPosCashMenu = false;
         this.showCustomerPicker = false;
         this.showQuickCustomerForm = false;
         this.showQuickProductForm = false;
@@ -16737,6 +16880,7 @@ export class SilaBillingApp {
         this.selectedHistoryId = invoice.id;
         this.lastEmitted = invoice;
         this.cart = [];
+        this.expandedCartProductIds.clear();
         this.refreshCartOperationId();
         this.globalDiscountPct = 0;
         this.globalDiscountInput = '';
@@ -16751,6 +16895,7 @@ export class SilaBillingApp {
         this.mobilePane = 'PREVIEW';
         this.posPreviewExpanded = true;
         this.posPreviewAutoOpenedOnEmit = true;
+        this.pendingAutoPreviewEmitMode = null;
         this.mobilePreviewOpen = false;
         await this.flushDraftNow();
         emittedSuccess = true;
@@ -18981,8 +19126,8 @@ export class SilaBillingApp {
             this.mobilePane === 'CATALOG' ? 'flex' : 'hidden lg:flex'
           }">
             <div class="p-3 border-b border-slate-200 bg-white space-y-2 shrink-0">
-              <!-- Pesquisa rápida + filtro fiscal + stock + cadastro rápido -->
-              <div class="flex items-center gap-1.5">
+              <!-- Pesquisa principal em destaque + Cadastro rápido de artigo -->
+              <div class="flex items-center gap-2">
                 <div class="relative flex-1 min-w-0">
                   <span class="text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">${ICONS.search}</span>
                   <input
@@ -18991,8 +19136,8 @@ export class SilaBillingApp {
                     autocomplete="off"
                     data-field="pos-search"
                     value="${escapeHtml(this.posSearch)}"
-                    placeholder="Código, artigo ou leitor de barras (F2)..."
-                    class="w-full min-h-[44px] h-11 pl-9 ${this.posSearch ? 'pr-11' : 'pr-3'} text-xs bg-slate-50 border border-slate-200 rounded-lg placeholder-slate-500 focus:outline-none focus:border-blue-600"
+                    placeholder="Pesquisar artigo, código ou leitor de barras (F2)..."
+                    class="w-full min-h-[44px] h-11 pl-9 ${this.posSearch ? 'pr-11' : 'pr-3'} text-sm bg-slate-50 border border-slate-300 rounded-lg placeholder-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white transition-colors"
                   />
                   ${
                     this.posSearch
@@ -19007,43 +19152,20 @@ export class SilaBillingApp {
                   }
                 </div>
                 ${
-                  !isSimple
-                    ? (() => {
-                        const currentCatalogFilter = this.posStockOnlyFilter
-                          ? 'STOCK'
-                          : String(this.posTaxFilter) === '14'
-                            ? 'TAX_14'
-                            : String(this.posTaxFilter) === '0'
-                              ? 'TAX_0'
-                              : 'ALL';
-                        return `<select
-                          aria-label="Filtrar catálogo por imposto ou stock"
-                          data-field="pos-catalog-filter"
-                          class="hidden sm:block min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
-                        >
-                          <option value="ALL" ${currentCatalogFilter === 'ALL' ? 'selected' : ''}>Filtro: Todos</option>
-                          <option value="TAX_14" ${currentCatalogFilter === 'TAX_14' ? 'selected' : ''}>IVA normal (14%)</option>
-                          <option value="TAX_0" ${currentCatalogFilter === 'TAX_0' ? 'selected' : ''}>Isento IVA (0%)</option>
-                          <option value="STOCK" ${currentCatalogFilter === 'STOCK' ? 'selected' : ''}>Apenas em stock</option>
-                        </select>`;
-                      })()
-                    : ''
-                }
-                ${
                   canManageCat
                     ? `<button
                         type="button"
                         data-action="toggle-quick-product"
                         ${isSuspended ? 'disabled' : ''}
                         title="Cadastro rápido de artigo diretamente no POS"
-                        class="min-h-[44px] px-3 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                        class="min-h-[44px] px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
                           this.showQuickProductForm
                             ? 'bg-blue-600 text-white border-blue-600'
-                            : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }"
                       >
                         ${ICONS.plus}
-                        <span class="hidden xl:inline">Artigo</span>
+                        <span>Novo Artigo</span>
                       </button>`
                     : ''
                 }
@@ -19210,9 +19332,9 @@ export class SilaBillingApp {
                   : ''
               }
 
-              <!-- Categorias de produtos + selector dropdown Lista / Touch -->
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex-1 min-w-0">
+              <!-- Única linha compacta: Categorias + Filtro Fiscal/Stock + Alternador Lista / Touch -->
+              <div class="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                <div class="flex-1 min-w-[130px]">
                   <select
                     aria-label="Filtrar catálogo por categoria"
                     data-field="pos-category"
@@ -19228,6 +19350,29 @@ export class SilaBillingApp {
                       .join('')}
                   </select>
                 </div>
+                ${
+                  !isSimple
+                    ? (() => {
+                        const currentCatalogFilter = this.posStockOnlyFilter
+                          ? 'STOCK'
+                          : String(this.posTaxFilter) === '14'
+                            ? 'TAX_14'
+                            : String(this.posTaxFilter) === '0'
+                              ? 'TAX_0'
+                              : 'ALL';
+                        return `<select
+                          aria-label="Filtrar catálogo por imposto ou stock"
+                          data-field="pos-catalog-filter"
+                          class="min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
+                        >
+                          <option value="ALL" ${currentCatalogFilter === 'ALL' ? 'selected' : ''}>Filtro: Todos</option>
+                          <option value="TAX_14" ${currentCatalogFilter === 'TAX_14' ? 'selected' : ''}>IVA 14%</option>
+                          <option value="TAX_0" ${currentCatalogFilter === 'TAX_0' ? 'selected' : ''}>Isento (0%)</option>
+                          <option value="STOCK" ${currentCatalogFilter === 'STOCK' ? 'selected' : ''}>Em stock</option>
+                        </select>`;
+                      })()
+                    : ''
+                }
                 ${renderCatalogViewModeSelector(this.catalogViewMode)}
               </div>
             </div>
@@ -19346,12 +19491,269 @@ export class SilaBillingApp {
             </div>
           </section>
 
-          <!-- COLUNA 2: Área de Faturação (Cliente, Em Espera, Troca, Artigos, Pagamentos & Totais) -->
+          <!-- COLUNA 2: Cabeçalho POS (Caixa + Pré-visualização + Config.), Cliente, Carrinho & Pagamentos -->
           <section class="${showInlinePreview ? 'lg:col-span-4' : 'lg:col-span-5'} flex flex-col border-r border-slate-200 bg-white overflow-hidden ${
             this.mobilePane === 'CART' ? 'flex' : 'hidden lg:flex'
           }">
+            ${(() => {
+              const canOperateCashShift =
+                !isSimple &&
+                (this.hasPerm('cash_own_shift') || this.hasPerm('cash_all_shifts'));
+              const openCashShift = canOperateCashShift
+                ? this.getActiveOpenCashSession()
+                : null;
+              const cashShiftSummary = openCashShift
+                ? calculateCashSessionSummary(
+                    openCashShift,
+                    this.invoices,
+                    this.cashMovements
+                  )
+                : null;
+              const hasSaleOps =
+                this.cart.length > 0 ||
+                this.suspendedSales.length > 0 ||
+                (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
+
+              return `
+                <!-- Cabeçalho do POS: Operações de Caixa + Pré-visualização + Config. da Venda -->
+                <div class="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 flex-wrap shrink-0">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    ${
+                      canOperateCashShift
+                        ? `<div data-pos-cash-menu-zone class="relative">
+                            <button
+                              type="button"
+                              data-action="toggle-pos-cash-menu"
+                              aria-expanded="${this.showPosCashMenu ? 'true' : 'false'}"
+                              title="Gaveta, reforço, sangria e fecho de caixa"
+                              class="min-h-[44px] px-3 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+                                this.showPosCashMenu || this.posQuickCashPanel
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
+                              }"
+                            >
+                              ${ICONS.wallet}
+                              <span class="font-semibold">Operações de Caixa</span>
+                              <span class="hidden sm:inline text-[11px] font-mono tabular-nums ${
+                                this.showPosCashMenu || this.posQuickCashPanel
+                                  ? 'text-slate-300'
+                                  : openCashShift && cashShiftSummary
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                              }">
+                                · ${
+                                  openCashShift && cashShiftSummary
+                                    ? `${formatKzNumber(cashShiftSummary.expectedCash)} Kz`
+                                    : 'Sem turno'
+                                }
+                              </span>
+                              <span>${this.showPosCashMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
+                            </button>
+
+                            ${
+                              this.showPosCashMenu
+                                ? `<div class="absolute left-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1">
+                                    <div class="px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
+                                      <span class="text-[11px] text-slate-600 font-medium">Gaveta · Caixa ${escapeHtml(openCashShift?.cashier || this.cashier)}</span>
+                                      <span class="text-xs font-mono font-bold tabular-nums ${
+                                        openCashShift && cashShiftSummary
+                                          ? 'text-emerald-700'
+                                          : 'text-amber-700'
+                                      }">
+                                        ${
+                                          openCashShift && cashShiftSummary
+                                            ? `${formatKzNumber(cashShiftSummary.expectedCash)} Kz`
+                                            : 'Turno fechado'
+                                        }
+                                      </span>
+                                    </div>
+                                    ${
+                                      openCashShift
+                                        ? `<button
+                                            type="button"
+                                            data-action="toggle-pos-quick-cash"
+                                            data-value="REFORCO"
+                                            ${isSuspended ? 'disabled' : ''}
+                                            class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
+                                          >
+                                            ${ICONS.arrowDownLeft}
+                                            <span>Reforço de Caixa (Entrada)</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            data-action="toggle-pos-quick-cash"
+                                            data-value="SANGRIA"
+                                            ${isSuspended ? 'disabled' : ''}
+                                            class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
+                                          >
+                                            ${ICONS.arrowUpRight}
+                                            <span>Sangria (Retirar para Cofre)</span>
+                                          </button>`
+                                        : `<button
+                                            type="button"
+                                            data-action="toggle-pos-quick-cash"
+                                            data-value="OPEN"
+                                            ${isSuspended ? 'disabled' : ''}
+                                            class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-blue-50 text-blue-700 font-semibold disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
+                                          >
+                                            ${ICONS.wallet}
+                                            <span>Abrir Turno de Caixa</span>
+                                          </button>`
+                                    }
+                                    <button
+                                      type="button"
+                                      data-action="nav"
+                                      data-value="CASH"
+                                      class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors border-t border-slate-100 mt-1 pt-1"
+                                    >
+                                      ${ICONS.wallet}
+                                      <span>Fecho / Gestão de Caixa</span>
+                                    </button>
+                                  </div>`
+                                : ''
+                            }
+                          </div>`
+                        : `<span class="text-xs font-medium text-slate-600 tabular-nums">
+                            ${escapeHtml(this.docType === 'FR' ? 'Factura / Recibo' : 'Proforma')} · Caixa ${escapeHtml(this.cashier)}
+                          </span>`
+                    }
+                  </div>
+
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-action="toggle-pos-preview"
+                      title="${this.posPreviewExpanded ? 'Recolher pré-visualização do documento' : 'Pré-visualizar documento antes ou após emissão'}"
+                      class="hidden lg:flex min-h-[44px] px-3 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        this.posPreviewExpanded
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }"
+                    >
+                      ${ICONS.fileA4}
+                      <span>${this.posPreviewExpanded ? (isA4 ? 'Ocultar A4' : 'Ocultar Talão') : isA4 ? 'Pré-visualizar A4' : 'Pré-visualizar Talão'}</span>
+                    </button>
+
+                    <div data-pos-actions-zone class="relative shrink-0">
+                      <button
+                        type="button"
+                        data-action="toggle-pos-actions-menu"
+                        aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
+                        title="Configurações da venda, vendas em espera e trocas"
+                        class="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                          this.showPosActionsMenu || this.showOptionsDrawer
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }"
+                      >
+                        ${ICONS.settings}
+                        <span>Opções</span>
+                        ${
+                          this.suspendedSales.length > 0
+                            ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
+                            : ''
+                        }
+                        <span>${this.showPosActionsMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
+                      </button>
+
+                      ${
+                        this.showPosActionsMenu
+                          ? `<div class="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1.5">
+                              ${
+                                !isSimple
+                                  ? `<div class="space-y-0.5">
+                                      <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                        Configuração da Venda
+                                      </div>
+                                      <button
+                                        type="button"
+                                        data-action="toggle-pos-options"
+                                        class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
+                                          this.showOptionsDrawer ? 'bg-slate-100 font-semibold' : ''
+                                        }"
+                                      >
+                                        <span class="flex items-center gap-2 min-w-0">
+                                          ${ICONS.settings}
+                                          <span>Tipo, Caixa e Operador</span>
+                                        </span>
+                                        <span class="text-[11px] font-mono text-slate-500">${escapeHtml(this.docType)} · ${escapeHtml(this.cashier)}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-action="toggle-pos-auto-preview"
+                                        class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
+                                          this.posAutoPreviewBeforeEmit ? 'bg-blue-50 text-blue-800 font-semibold' : ''
+                                        }"
+                                      >
+                                        <span class="flex items-center gap-2 min-w-0">
+                                          ${ICONS.fileA4}
+                                          <span>Abrir pré-visualização ao emitir</span>
+                                        </span>
+                                        ${this.posAutoPreviewBeforeEmit ? ICONS.check : '<span class="text-[11px] text-slate-400">Off</span>'}
+                                      </button>
+                                    </div>`
+                                  : ''
+                              }
+                              ${
+                                hasSaleOps
+                                  ? `<div class="space-y-0.5 ${!isSimple ? 'pt-1 border-t border-slate-100' : ''}">
+                                      <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                        Operações da Venda
+                                      </div>
+                                      ${
+                                        this.cart.length > 0
+                                          ? `<button
+                                              type="button"
+                                              data-action="suspend-sale"
+                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
+                                            >
+                                              ${ICONS.pause}
+                                              <span>Suspender Venda (Em espera)</span>
+                                            </button>`
+                                          : ''
+                                      }
+                                      ${
+                                        this.suspendedSales.length > 0
+                                          ? `<button
+                                              type="button"
+                                              data-action="toggle-suspended-drawer"
+                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-amber-50 text-amber-900 font-medium text-left flex items-center justify-between gap-2 transition-colors"
+                                            >
+                                              <span class="flex items-center gap-2">
+                                                ${ICONS.play}
+                                                <span>Recuperar em Espera</span>
+                                              </span>
+                                              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] tabular-nums">${this.suspendedSales.length}</span>
+                                            </button>`
+                                          : ''
+                                      }
+                                      ${
+                                        !isSimple && this.invoices.length > 0 && !this.returnOriginInvoice
+                                          ? `<button
+                                              type="button"
+                                              data-action="open-history-for-return"
+                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
+                                            >
+                                              ${ICONS.exchange}
+                                              <span>Troca / Devolução</span>
+                                            </button>`
+                                          : ''
+                                      }
+                                    </div>`
+                                  : ''
+                              }
+                            </div>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                </div>
+              `;
+            })()}
+
             ${!isSimple && this.posQuickCashPanel ? this.renderPosQuickCashBar(isSuspended) : ''}
-            <!-- Barra de Seleção Rápida de Cliente & Menu de Ações Classificado -->
+
+            <!-- Bloco de Cliente (claramente separado da configuração da venda) -->
             <div class="p-3 border-b border-slate-200 space-y-2 shrink-0">
               <div class="flex items-center gap-1.5">
                 <div class="flex-1 min-w-0 flex items-center bg-slate-50 border border-slate-200 rounded-lg min-h-[44px] focus-within:border-blue-600">
@@ -19399,215 +19801,17 @@ export class SilaBillingApp {
                         data-action="toggle-quick-customer"
                         ${isSuspended ? 'disabled' : ''}
                         title="Cadastro rápido de cliente sem sair da fatura"
-                        class="min-h-[44px] px-2.5 flex items-center justify-center gap-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                        class="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
                           this.showQuickCustomerForm
                             ? 'bg-slate-900 text-white border-slate-900'
-                            : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }"
                       >
                         ${ICONS.userPlus}
-                        <span class="hidden xl:inline">Novo</span>
+                        <span>Novo Cliente</span>
                       </button>`
                     : ''
                 }
-
-                <div data-pos-actions-zone class="relative shrink-0">
-                  <button
-                    type="button"
-                    data-action="toggle-pos-actions-menu"
-                    aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
-                    title="Documento, operações da venda e caixa"
-                    class="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                      this.showPosActionsMenu || this.posPreviewExpanded || this.showOptionsDrawer
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }"
-                  >
-                    <span>Ações</span>
-                    ${
-                      this.suspendedSales.length > 0
-                        ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
-                        : ''
-                    }
-                    <span>${this.showPosActionsMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
-                  </button>
-
-                  ${
-                    this.showPosActionsMenu
-                      ? (() => {
-                          const canOperateCashShift =
-                            !isSimple &&
-                            (this.hasPerm('cash_own_shift') || this.hasPerm('cash_all_shifts'));
-                          const openCashShift = canOperateCashShift
-                            ? this.getActiveOpenCashSession()
-                            : null;
-                          const cashShiftSummary = openCashShift
-                            ? calculateCashSessionSummary(
-                                openCashShift,
-                                this.invoices,
-                                this.cashMovements
-                              )
-                            : null;
-                          const hasSaleOps =
-                            this.cart.length > 0 ||
-                            this.suspendedSales.length > 0 ||
-                            (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
-
-                          return `
-                            <div class="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1.5">
-                              <div class="space-y-0.5">
-                                <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                  Documento &amp; Pré-visualização
-                                </div>
-                                <button
-                                  type="button"
-                                  data-action="toggle-pos-preview"
-                                  class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                    this.posPreviewExpanded ? 'bg-blue-50 text-blue-800 font-semibold' : ''
-                                  }"
-                                >
-                                  <span class="flex items-center gap-2 min-w-0">
-                                    ${ICONS.fileA4}
-                                    <span>${this.posPreviewExpanded ? 'Ocultar Pré-visualização' : isA4 ? 'Ver Fatura A4' : 'Ver Talão POS'}</span>
-                                  </span>
-                                  ${this.posPreviewExpanded ? ICONS.check : ''}
-                                </button>
-                                ${
-                                  !isSimple
-                                    ? `<button
-                                        type="button"
-                                        data-action="toggle-pos-options"
-                                        class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                          this.showOptionsDrawer ? 'bg-slate-100 font-semibold' : ''
-                                        }"
-                                      >
-                                        <span class="flex items-center gap-2 min-w-0">
-                                          ${ICONS.settings}
-                                          <span>Opções do Documento</span>
-                                        </span>
-                                        <span class="text-[11px] font-mono text-slate-500">${escapeHtml(this.docType)} · ${escapeHtml(this.cashier)}</span>
-                                      </button>`
-                                    : ''
-                                }
-                              </div>
-
-                              ${
-                                hasSaleOps
-                                  ? `<div class="space-y-0.5 pt-1 border-t border-slate-100">
-                                      <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                        Operações da Venda
-                                      </div>
-                                      ${
-                                        this.cart.length > 0
-                                          ? `<button
-                                              type="button"
-                                              data-action="suspend-sale"
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.pause}
-                                              <span>Suspender Venda (Em espera)</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                      ${
-                                        this.suspendedSales.length > 0
-                                          ? `<button
-                                              type="button"
-                                              data-action="toggle-suspended-drawer"
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-amber-50 text-amber-900 font-medium text-left flex items-center justify-between gap-2 transition-colors"
-                                            >
-                                              <span class="flex items-center gap-2">
-                                                ${ICONS.play}
-                                                <span>Recuperar em Espera</span>
-                                              </span>
-                                              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] tabular-nums">${this.suspendedSales.length}</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                      ${
-                                        !isSimple && this.invoices.length > 0 && !this.returnOriginInvoice
-                                          ? `<button
-                                              type="button"
-                                              data-action="open-history-for-return"
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.exchange}
-                                              <span>Troca / Devolução</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                    </div>`
-                                  : ''
-                              }
-
-                              ${
-                                canOperateCashShift
-                                  ? `<div class="space-y-0.5 pt-1 border-t border-slate-100">
-                                      <div class="px-2 py-1 flex items-center justify-between gap-2">
-                                        <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Caixa &amp; Turno</span>
-                                        <span class="text-[11px] font-mono tabular-nums ${
-                                          openCashShift && cashShiftSummary
-                                            ? 'text-emerald-700 font-semibold'
-                                            : 'text-amber-700 font-medium'
-                                        }">
-                                          ${
-                                            openCashShift && cashShiftSummary
-                                              ? `Caixa ${escapeHtml(openCashShift.cashier)} · ${formatKzNumber(cashShiftSummary.expectedCash)} Kz`
-                                              : `Sem turno · Caixa ${escapeHtml(this.cashier)}`
-                                          }
-                                        </span>
-                                      </div>
-                                      ${
-                                        openCashShift
-                                          ? `<button
-                                              type="button"
-                                              data-action="toggle-pos-quick-cash"
-                                              data-value="REFORCO"
-                                              ${isSuspended ? 'disabled' : ''}
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.arrowDownLeft}
-                                              <span>+ Reforço de Caixa</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              data-action="toggle-pos-quick-cash"
-                                              data-value="SANGRIA"
-                                              ${isSuspended ? 'disabled' : ''}
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.arrowUpRight}
-                                              <span>- Sangria (Retirar para Cofre)</span>
-                                            </button>`
-                                          : `<button
-                                              type="button"
-                                              data-action="toggle-pos-quick-cash"
-                                              data-value="OPEN"
-                                              ${isSuspended ? 'disabled' : ''}
-                                              class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-blue-50 text-blue-700 font-semibold disabled:opacity-40 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.wallet}
-                                              <span>Abrir Turno de Caixa</span>
-                                            </button>`
-                                      }
-                                      <button
-                                        type="button"
-                                        data-action="nav"
-                                        data-value="CASH"
-                                        class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                      >
-                                        ${ICONS.wallet}
-                                        <span>Módulo de Caixa / Fecho</span>
-                                      </button>
-                                    </div>`
-                                  : ''
-                              }
-                            </div>
-                          `;
-                        })()
-                      : ''
-                  }
-                </div>
               </div>
 
               ${
@@ -20118,112 +20322,86 @@ export class SilaBillingApp {
                                 : ''
                             : '';
                         const isConfirmingRemove = this.confirmRemoveCartProductId === line.productId;
-
-                        if (isSimple) {
-                          return `
-                            <div class="p-3 hover:bg-slate-50/60 transition-colors flex items-center justify-between gap-2.5">
-                              <div class="min-w-0 flex-1">
-                                <div class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(line.description)}</div>
-                                <div class="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
-                                  ${formatKzNumber(line.unitPrice)} Kz × ${line.qty} ${escapeHtml(line.unit)} ${stockWarn}
-                                </div>
-                                <div class="text-xs font-bold text-slate-900 font-mono tabular-nums mt-0.5">
-                                  ${formatKzNumber(line.lineTotal)} Kz
-                                </div>
-                              </div>
-
-                              <div class="flex items-center gap-1.5 shrink-0">
-                                <div class="flex items-center border border-slate-200 rounded-lg bg-white h-11 shrink-0">
-                                  <button
-                                    type="button"
-                                    data-action="qty-delta"
-                                    data-id="${escapeHtml(line.productId)}"
-                                    data-value="-1"
-                                    title="Diminuir quantidade"
-                                    class="h-full w-11 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-l-lg"
-                                  >${ICONS.minus}</button>
-                                  <input
-                                    id="cart-qty-${domKey}"
-                                    type="text"
-                                    inputmode="decimal"
-                                    aria-label="Quantidade"
-                                    data-field="cart-qty-live"
-                                    data-id="${escapeHtml(line.productId)}"
-                                    value="${line.qty}"
-                                    class="w-11 h-full text-center text-xs font-mono font-semibold tabular-nums focus:outline-none focus:bg-blue-50/40"
-                                  />
-                                  <button
-                                    type="button"
-                                    data-action="qty-delta"
-                                    data-id="${escapeHtml(line.productId)}"
-                                    data-value="1"
-                                    title="Aumentar quantidade"
-                                    class="h-full w-11 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-r-lg"
-                                  >${ICONS.plus}</button>
-                                </div>
-
-                                ${
-                                  isConfirmingRemove
-                                    ? `<button
-                                        type="button"
-                                        data-action="remove-cart-item"
-                                        data-id="${escapeHtml(line.productId)}"
-                                        class="h-11 px-3 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 whitespace-nowrap"
-                                      >Remover</button>
-                                      <button
-                                        type="button"
-                                        data-action="cancel-remove-cart-item"
-                                        aria-label="Manter artigo"
-                                        class="h-11 w-11 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                                      >${ICONS.close}</button>`
-                                    : `<button
-                                        type="button"
-                                        data-action="request-remove-cart-item"
-                                        data-id="${escapeHtml(line.productId)}"
-                                        aria-label="Remover artigo"
-                                        title="Remover artigo"
-                                        class="h-11 w-11 flex items-center justify-center text-slate-500 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
-                                      >${ICONS.trash}</button>`
-                                }
-                              </div>
-                            </div>
-                          `;
-                        }
+                        const isDetailsOpen = !isSimple && this.expandedCartProductIds.has(line.productId);
 
                         return `
-                        <div class="p-2.5 hover:bg-slate-50/60 transition-colors space-y-2">
-                          <div class="flex items-start justify-between gap-2">
+                        <div class="hover:bg-slate-50/40 transition-colors">
+                          <div class="px-3 py-2.5 flex items-center justify-between gap-2">
                             <div class="min-w-0 flex-1">
-                              <div class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(line.description)}</div>
-                              <div class="text-[11px] text-slate-600 font-mono tabular-nums">
-                                ${escapeHtml(line.code)} · ${escapeHtml(line.unit)}${
-                                  line.discountPct > 0 ? ` · Desconto ${line.discountPct}%` : ''
-                                } · ${
-                                  line.ivaRate === 14
-                                    ? `IVA ${formatKzNumber(line.lineTax)} Kz`
-                                    : '<span title="Isento de IVA (0%) — Art.º 12.º do CIVA">Isento (0%)</span>'
-                                } ${stockWarn}
-                              </div>
+                              <div class="text-xs font-semibold text-slate-900 truncate" title="${escapeHtml(line.description)}">${escapeHtml(line.description)}</div>
+                              ${
+                                stockWarn
+                                  ? `<div class="text-[11px] font-mono tabular-nums mt-0.5">${stockWarn}</div>`
+                                  : ''
+                              }
                             </div>
+
                             <div class="flex items-center gap-1.5 shrink-0">
-                              <div class="text-right">
-                                <div class="text-xs font-bold text-slate-900 font-mono tabular-nums">${formatKzNumber(line.lineTotal)} Kz</div>
+                              <div class="flex items-center border border-slate-200 rounded-lg bg-white h-11 shrink-0">
+                                <button
+                                  type="button"
+                                  data-action="qty-delta"
+                                  data-id="${escapeHtml(line.productId)}"
+                                  data-value="-1"
+                                  title="Diminuir quantidade"
+                                  class="h-full w-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-l-lg"
+                                >${ICONS.minus}</button>
+                                <input
+                                  id="cart-qty-${domKey}"
+                                  type="text"
+                                  inputmode="decimal"
+                                  aria-label="Quantidade"
+                                  data-field="cart-qty-live"
+                                  data-id="${escapeHtml(line.productId)}"
+                                  value="${line.qty}"
+                                  class="w-10 h-full text-center text-xs font-mono font-semibold tabular-nums focus:outline-none focus:bg-blue-50/40"
+                                />
+                                <button
+                                  type="button"
+                                  data-action="qty-delta"
+                                  data-id="${escapeHtml(line.productId)}"
+                                  data-value="1"
+                                  title="Aumentar quantidade"
+                                  class="h-full w-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-r-lg"
+                                >${ICONS.plus}</button>
                               </div>
+
+                              <div class="min-w-[78px] text-right font-mono font-bold text-xs text-slate-900 tabular-nums whitespace-nowrap">
+                                ${formatKzNumber(line.lineTotal)} Kz
+                              </div>
+
+                              ${
+                                !isSimple
+                                  ? `<button
+                                      type="button"
+                                      data-action="toggle-cart-item-details"
+                                      data-id="${escapeHtml(line.productId)}"
+                                      aria-expanded="${isDetailsOpen ? 'true' : 'false'}"
+                                      title="${isDetailsOpen ? 'Ocultar código, preço, desconto e IVA' : 'Editar preço, desconto, IVA e ver código/SKU'}"
+                                      class="min-h-[44px] w-10 flex items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                                        isDetailsOpen
+                                          ? 'bg-slate-900 text-white border-slate-900'
+                                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                      }"
+                                    >${isDetailsOpen ? ICONS.chevronUp : ICONS.chevronDown}</button>`
+                                  : ''
+                              }
+
                               ${
                                 isConfirmingRemove
-                                  ? `<div class="inline-flex items-center gap-1">
+                                  ? `<div class="inline-flex items-center gap-1 shrink-0">
                                       <button
                                         type="button"
                                         data-action="remove-cart-item"
                                         data-id="${escapeHtml(line.productId)}"
-                                        class="min-h-[40px] px-2.5 rounded bg-red-600 text-white text-xs font-semibold hover:bg-red-700 whitespace-nowrap"
+                                        class="min-h-[44px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 whitespace-nowrap"
                                       >Remover</button>
                                       <button
                                         type="button"
                                         data-action="cancel-remove-cart-item"
                                         aria-label="Manter artigo"
                                         title="Manter artigo"
-                                        class="min-h-[40px] w-10 flex items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
+                                        class="min-h-[44px] w-10 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
                                       >${ICONS.close}</button>
                                     </div>`
                                   : `<button
@@ -20232,118 +20410,107 @@ export class SilaBillingApp {
                                       data-id="${escapeHtml(line.productId)}"
                                       aria-label="Remover artigo"
                                       title="Remover artigo"
-                                      class="min-h-[40px] w-10 flex items-center justify-center text-slate-500 hover:text-red-600 rounded-md hover:bg-red-50 transition-colors"
+                                      class="min-h-[44px] w-10 flex items-center justify-center text-slate-500 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors shrink-0"
                                     >${ICONS.trash}</button>`
                               }
                             </div>
                           </div>
 
-                          <!-- Controlos diretos: Quantidade | Preço Unit. (Autorizado) | Desc.% | IVA -->
-                          <div class="flex items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap">
-                            <!-- Quantidade -->
-                            <div class="flex items-center border border-slate-200 rounded-md bg-white h-10 shrink-0">
-                              <button
-                                type="button"
-                                data-action="qty-delta"
-                                data-id="${escapeHtml(line.productId)}"
-                                data-value="-1"
-                                title="Diminuir quantidade"
-                                class="h-full w-10 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-l-md"
-                              >${ICONS.minus}</button>
-                              <input
-                                id="cart-qty-${domKey}"
-                                type="text"
-                                inputmode="decimal"
-                                aria-label="Quantidade"
-                                data-field="cart-qty-live"
-                                data-id="${escapeHtml(line.productId)}"
-                                value="${line.qty}"
-                                class="w-10 h-full text-center text-xs font-mono font-semibold tabular-nums focus:outline-none focus:bg-blue-50/40"
-                              />
-                              <button
-                                type="button"
-                                data-action="qty-delta"
-                                data-id="${escapeHtml(line.productId)}"
-                                data-value="1"
-                                title="Aumentar quantidade"
-                                class="h-full w-10 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-r-md"
-                              >${ICONS.plus}</button>
-                            </div>
+                          ${
+                            isDetailsOpen
+                              ? `<div class="px-3 pb-2.5 pt-2 bg-slate-50/80 border-t border-slate-100 space-y-2">
+                                  <div class="text-[11px] text-slate-600 font-mono tabular-nums flex flex-wrap items-center gap-x-2">
+                                    <span>SKU: ${escapeHtml(line.code)}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>Unid.: ${escapeHtml(line.unit)}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>${
+                                      line.ivaRate === 14
+                                        ? `IVA 14% (${formatKzNumber(line.lineTax)} Kz)`
+                                        : 'Isento de IVA (0%)'
+                                    }</span>
+                                    ${
+                                      line.discountPct > 0
+                                        ? `<span aria-hidden="true">·</span><span>Desc. ${line.discountPct}%</span>`
+                                        : ''
+                                    }
+                                  </div>
 
-                            <!-- Preço Unitário (Kz) — Editável se autorizado, bloqueado caso contrário -->
-                            ${
-                              canEditPrice
-                                ? `<div class="flex items-center gap-1 flex-1 min-w-[92px] h-10 px-2 border border-slate-200 rounded-md bg-white focus-within:border-blue-600">
-                                    <span class="text-[11px] text-slate-600 shrink-0">Kz</span>
-                                    <input
-                                      id="cart-price-${domKey}"
-                                      type="text"
-                                      inputmode="decimal"
-                                      aria-label="Preço unitário em Kwanzas"
-                                      data-field="cart-price-live"
-                                      data-id="${escapeHtml(line.productId)}"
-                                      value="${line.unitPrice}"
-                                      class="w-full h-full text-right text-xs font-mono font-semibold text-slate-900 tabular-nums focus:outline-none bg-transparent"
-                                    />
-                                  </div>`
-                                : `<button
-                                    type="button"
-                                    data-action="locked-price-notice"
-                                    title="Preço bloqueado para Operador de Caixa"
-                                    class="flex items-center justify-between gap-1 flex-1 min-w-[92px] h-10 px-2 border border-slate-200 rounded-md bg-slate-50 text-slate-700 hover:border-slate-300"
-                                  >
-                                    <span class="text-slate-500 shrink-0">${ICONS.lock}</span>
-                                    <span class="text-xs font-mono font-semibold tabular-nums">${formatKzNumber(line.unitPrice)}</span>
-                                  </button>`
-                            }
+                                  <div class="flex items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap">
+                                    ${
+                                      canEditPrice
+                                        ? `<div class="flex items-center gap-1 flex-1 min-w-[100px] h-11 px-2 border border-slate-200 rounded-lg bg-white focus-within:border-blue-600">
+                                            <span class="text-[11px] text-slate-600 shrink-0">Preço Kz</span>
+                                            <input
+                                              id="cart-price-${domKey}"
+                                              type="text"
+                                              inputmode="decimal"
+                                              aria-label="Preço unitário em Kwanzas"
+                                              data-field="cart-price-live"
+                                              data-id="${escapeHtml(line.productId)}"
+                                              value="${line.unitPrice}"
+                                              class="w-full h-full text-right text-xs font-mono font-semibold text-slate-900 tabular-nums focus:outline-none bg-transparent"
+                                            />
+                                          </div>`
+                                        : `<button
+                                            type="button"
+                                            data-action="locked-price-notice"
+                                            title="Preço bloqueado para Operador de Caixa"
+                                            class="flex items-center justify-between gap-1 flex-1 min-w-[100px] h-11 px-2 border border-slate-200 rounded-lg bg-white text-slate-700 hover:border-slate-300"
+                                          >
+                                            <span class="text-slate-500 shrink-0">${ICONS.lock}</span>
+                                            <span class="text-xs font-mono font-semibold tabular-nums">${formatKzNumber(line.unitPrice)} Kz</span>
+                                          </button>`
+                                    }
 
-                            <!-- Desconto por artigo (%) -->
-                            <div
-                              title="Desconto percentual neste artigo"
-                              class="flex items-center gap-0.5 w-[64px] h-10 px-1.5 border border-slate-200 rounded-md bg-white focus-within:border-blue-600 shrink-0"
-                            >
-                              <input
-                                id="cart-disc-${domKey}"
-                                type="text"
-                                inputmode="decimal"
-                                aria-label="Desconto percentual do artigo"
-                                data-field="cart-discount-live"
-                                data-id="${escapeHtml(line.productId)}"
-                                value="${line.discountPct > 0 ? line.discountPct : ''}"
-                                placeholder="Desc"
-                                class="w-full h-full text-right text-xs font-mono font-semibold text-slate-900 tabular-nums focus:outline-none bg-transparent"
-                              />
-                              <span class="text-[11px] text-slate-600 shrink-0">%</span>
-                            </div>
+                                    <div
+                                      title="Desconto percentual neste artigo"
+                                      class="flex items-center gap-1 w-[84px] h-11 px-2 border border-slate-200 rounded-lg bg-white focus-within:border-blue-600 shrink-0"
+                                    >
+                                      <input
+                                        id="cart-disc-${domKey}"
+                                        type="text"
+                                        inputmode="decimal"
+                                        aria-label="Desconto percentual do artigo"
+                                        data-field="cart-discount-live"
+                                        data-id="${escapeHtml(line.productId)}"
+                                        value="${line.discountPct > 0 ? line.discountPct : ''}"
+                                        placeholder="Desc"
+                                        class="w-full h-full text-right text-xs font-mono font-semibold text-slate-900 tabular-nums focus:outline-none bg-transparent"
+                                      />
+                                      <span class="text-[11px] text-slate-600 shrink-0">%</span>
+                                    </div>
 
-                            <!-- Seletor compacto de IVA 14% ou Isenção por artigo -->
-                            <div class="flex items-center bg-slate-100 p-0.5 rounded-md h-10 shrink-0">
-                              <button
-                                type="button"
-                                data-action="set-cart-iva"
-                                data-id="${escapeHtml(line.productId)}"
-                                data-value="14"
-                                title="Aplicar IVA de 14% neste artigo"
-                                class="h-9 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
-                                  line.ivaRate === 14
-                                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                                    : 'text-slate-600 hover:text-slate-900'
-                                }"
-                              >14%</button>
-                              <button
-                                type="button"
-                                data-action="set-cart-iva"
-                                data-id="${escapeHtml(line.productId)}"
-                                data-value="0"
-                                title="Isento de IVA (0%) — Art.º 12.º do CIVA"
-                                class="h-9 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                                  line.ivaRate === 0
-                                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                                    : 'text-slate-600 hover:text-slate-900'
-                                }"
-                              >0%</button>
-                            </div>
-                          </div>
+                                    <div class="flex items-center bg-slate-200/70 p-0.5 rounded-lg h-11 shrink-0">
+                                      <button
+                                        type="button"
+                                        data-action="set-cart-iva"
+                                        data-id="${escapeHtml(line.productId)}"
+                                        data-value="14"
+                                        title="Aplicar IVA de 14% neste artigo"
+                                        class="h-10 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                                          line.ivaRate === 14
+                                            ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }"
+                                      >14%</button>
+                                      <button
+                                        type="button"
+                                        data-action="set-cart-iva"
+                                        data-id="${escapeHtml(line.productId)}"
+                                        data-value="0"
+                                        title="Isento de IVA (0%) — Art.º 12.º do CIVA"
+                                        class="h-10 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                                          line.ivaRate === 0
+                                            ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }"
+                                      >0%</button>
+                                    </div>
+                                  </div>
+                                </div>`
+                              : ''
+                          }
                         </div>
                       `;
                       })
@@ -20386,10 +20553,10 @@ export class SilaBillingApp {
                   : ''
               }
 
-              <div class="space-y-1 text-xs tabular-nums">
-                ${
-                  !isSimple
-                    ? `<div class="flex justify-between text-slate-600">
+              ${
+                !isSimple
+                  ? `<div class="space-y-1 text-xs tabular-nums">
+                      <div class="flex justify-between text-slate-600">
                         <span>Subtotal</span>
                         <span class="font-mono">${formatKzNumber(totals.merchandiseTotal)} Kz</span>
                       </div>
@@ -20420,29 +20587,13 @@ export class SilaBillingApp {
                               <span class="font-mono">${formatKzNumber(totals.taxBase0)} Kz</span>
                             </div>`
                           : ''
-                      }`
-                    : ''
-                }
-                <div class="flex justify-between items-baseline ${isSimple ? '' : 'pt-1 border-t border-slate-200'}">
-                  <span class="font-bold text-slate-900">${returnCreditApplied > 0 ? 'Total da fatura' : 'Total a pagar'}</span>
-                  <span class="${returnCreditApplied > 0 ? 'text-sm' : 'text-lg'} font-bold text-slate-900 font-mono">${formatKzNumber(totals.grandTotal)} Kz</span>
-                </div>
-                ${
-                  returnCreditApplied > 0
-                    ? `<div class="flex justify-between text-[11px] text-blue-700 font-medium">
-                        <span>Crédito devolução (${escapeHtml(this.returnOriginInvoice?.number || '')})</span>
-                        <span class="font-mono">-${formatKzNumber(returnCreditApplied)} Kz</span>
-                      </div>
-                      <div class="flex justify-between items-baseline pt-1 border-t border-slate-200">
-                        <span class="font-bold text-slate-900">Total final a pagar</span>
-                        <span class="text-lg font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
-                      </div>`
-                    : ''
-                }
-              </div>
+                      }
+                    </div>`
+                  : ''
+              }
 
-              <!-- Seleção de modalidade de pagamento (sem texto cortado nem truncado) -->
-              <div class="grid ${isSimple ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'} gap-1.5 bg-slate-200/75 p-1 rounded-lg">
+              <!-- Métodos de Pagamento: rótulos completos, sem truncamento, área >= 44px e destaque ativo claro -->
+              <div role="radiogroup" aria-label="Método de pagamento" class="flex flex-wrap gap-1.5">
                 ${(isSimple
                   ? (['Dinheiro', 'Multicaixa', 'Transferência', 'Combinado'] as PaymentMethod[])
                   : (['Dinheiro', 'Multicaixa', 'Transferência', 'Crédito', 'Combinado'] as PaymentMethod[])
@@ -20451,13 +20602,15 @@ export class SilaBillingApp {
                     (m) => `
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked="${this.paymentMethod === m ? 'true' : 'false'}"
                       data-action="set-payment"
                       data-value="${m}"
                       title="Pagamento por ${m}"
-                      class="min-h-[44px] px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap flex items-center justify-center ${
+                      class="flex-auto min-h-[44px] px-3 text-xs rounded-lg border transition-colors whitespace-nowrap flex items-center justify-center ${
                         this.paymentMethod === m
-                          ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                          : 'text-slate-700 hover:text-slate-900 hover:bg-white/60'
+                          ? 'bg-blue-600 text-white border-blue-600 font-bold shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 font-medium hover:bg-slate-100 hover:text-slate-900'
                       }"
                     >${m}</button>
                   `
@@ -20465,80 +20618,37 @@ export class SilaBillingApp {
                   .join('')}
               </div>
 
-              ${
-                this.paymentMethod === 'Dinheiro'
-                  ? `
-                  <div class="space-y-1.5">
-                    <div class="grid grid-cols-2 gap-2">
-                      <div>
-                        <label class="block text-[11px] text-slate-600 mb-0.5">Valor recebido — total ou parcial (Kz)</label>
-                        <input
-                          id="amount-received-input"
-                          type="text"
-                          inputmode="decimal"
-                          data-field="amount-received"
-                          value="${escapeHtml(this.amountReceivedInput)}"
-                          placeholder="${formatKzNumber(netPayable)}"
-                          class="w-full h-11 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold tabular-nums focus:outline-none focus:border-blue-600"
-                        />
-                      </div>
-                      <div class="flex flex-col justify-end text-right">
-                        ${
-                          (liveInvoice.amountDue || 0) > 0
-                            ? `<span class="text-[11px] text-amber-800 font-medium">Em dívida (parcial)</span>
-                               <span class="h-11 flex items-center justify-end text-sm font-bold font-mono text-amber-700 tabular-nums">
-                                 ${formatKzNumber(liveInvoice.amountDue!)} Kz
-                               </span>`
-                            : `<span class="text-[11px] text-slate-600">Troco</span>
-                               <span class="h-11 flex items-center justify-end text-sm font-bold font-mono text-emerald-700 tabular-nums">
-                                 ${formatKzNumber(liveInvoice.changeAmount)} Kz
-                               </span>`
-                        }
-                      </div>
-                    </div>
-
-                    ${
-                      netPayable > 0
-                        ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                            ${[1000, 2000, 5000, 8000, 10000]
-                              .map(
-                                (val) => `
-                                <button
-                                  type="button"
-                                  data-action="quick-cash"
-                                  data-value="${val}"
-                                  class="min-h-[44px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-700 hover:border-blue-600 shrink-0 tabular-nums"
-                                >${val.toLocaleString('pt-PT')}</button>
-                              `
-                              )
-                              .join('')}
-                          </div>`
-                        : ''
-                    }
-                  </div>
-                `
-                  : this.paymentMethod === 'Multicaixa' || this.paymentMethod === 'Transferência'
-                    ? `
-                    <div class="space-y-1.5">
-                      <div class="grid grid-cols-2 gap-2">
-                        <div>
-                          <label class="block text-[11px] text-slate-600 mb-0.5">${
-                            this.paymentMethod === 'Transferência'
-                              ? 'N.º Referência da transferência'
-                              : 'N.º Comprovativo TPA (opcional)'
-                          }</label>
-                          <input
-                            id="transfer-ref-input"
-                            type="text"
-                            maxlength="80"
-                            data-field="transfer-ref-live"
-                            value="${escapeHtml(this.transferReference)}"
-                            placeholder="${this.paymentMethod === 'Transferência' ? 'Ex: TRF-984210 / BAI' : 'Ex: TPA-00419'}"
-                            class="w-full h-11 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-mono focus:outline-none focus:border-blue-600"
-                          />
+              <!-- Bloco de Valores em sequência clara: Total a Pagar -> Valor Recebido -> Troco -->
+              <div class="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 tabular-nums">
+                <!-- 1. Total a Pagar -->
+                ${
+                  returnCreditApplied > 0
+                    ? `<div class="space-y-1 pb-2 border-b border-slate-100">
+                        <div class="flex justify-between items-baseline text-xs text-slate-600">
+                          <span>Total da fatura</span>
+                          <span class="font-mono font-semibold">${formatKzNumber(totals.grandTotal)} Kz</span>
                         </div>
-                        <div>
-                          <label class="block text-[11px] text-slate-600 mb-0.5">Valor pago agora (Kz)</label>
+                        <div class="flex justify-between items-baseline text-[11px] text-blue-700 font-medium">
+                          <span>Crédito devolução (${escapeHtml(this.returnOriginInvoice?.number || '')})</span>
+                          <span class="font-mono">-${formatKzNumber(returnCreditApplied)} Kz</span>
+                        </div>
+                        <div class="flex justify-between items-baseline pt-1">
+                          <span class="text-xs font-bold text-slate-900">Total a Pagar</span>
+                          <span class="text-lg font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
+                        </div>
+                      </div>`
+                    : `<div class="flex justify-between items-baseline pb-2 border-b border-slate-100">
+                        <span class="text-xs font-bold text-slate-900">Total a Pagar</span>
+                        <span class="text-lg font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
+                      </div>`
+                }
+
+                <!-- 2. Valor Recebido (adaptado por modalidade) -->
+                ${
+                  this.paymentMethod === 'Dinheiro'
+                    ? `<div class="space-y-2">
+                        <div class="flex items-center justify-between gap-3">
+                          <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Kz)</label>
                           <input
                             id="amount-received-input"
                             type="text"
@@ -20546,100 +20656,144 @@ export class SilaBillingApp {
                             data-field="amount-received"
                             value="${escapeHtml(this.amountReceivedInput)}"
                             placeholder="${formatKzNumber(netPayable)}"
-                            class="w-full h-11 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold tabular-nums focus:outline-none focus:border-blue-600"
+                            class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                           />
                         </div>
-                      </div>
-                      ${
-                        (liveInvoice.amountDue || 0) > 0
-                          ? `<div class="flex items-center justify-between text-[11px] text-amber-800 tabular-nums">
-                              <span>Restante em conta corrente:</span>
-                              <span class="font-mono font-bold">${formatKzNumber(liveInvoice.amountDue!)} Kz</span>
-                            </div>`
-                          : ''
-                      }
-                    </div>
-                  `
-                    : this.paymentMethod === 'Crédito'
-                      ? `
-                      <div class="space-y-1">
-                        <div class="grid grid-cols-2 gap-2">
-                          <div>
-                            <label class="block text-[11px] text-slate-600 mb-0.5">Entrada inicial opcional (Kz)</label>
+                        ${
+                          netPayable > 0
+                            ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                                <button
+                                  type="button"
+                                  data-action="quick-cash"
+                                  data-value="${netPayable}"
+                                  class="min-h-[44px] px-3 rounded-lg border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 shrink-0 tabular-nums whitespace-nowrap"
+                                >Exato</button>
+                                ${[1000, 2000, 5000, 10000]
+                                  .map(
+                                    (val) => `
+                                    <button
+                                      type="button"
+                                      data-action="quick-cash"
+                                      data-value="${val}"
+                                      class="min-h-[44px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-700 hover:border-blue-600 shrink-0 tabular-nums whitespace-nowrap"
+                                    >${val.toLocaleString('pt-PT')}</button>
+                                  `
+                                  )
+                                  .join('')}
+                              </div>`
+                            : ''
+                        }
+                      </div>`
+                    : this.paymentMethod === 'Multicaixa' || this.paymentMethod === 'Transferência'
+                      ? `<div class="space-y-2">
+                          <div class="flex items-center justify-between gap-3">
+                            <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Kz)</label>
                             <input
                               id="amount-received-input"
                               type="text"
                               inputmode="decimal"
                               data-field="amount-received"
                               value="${escapeHtml(this.amountReceivedInput)}"
-                              placeholder="0,00"
-                              class="w-full h-11 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold tabular-nums focus:outline-none focus:border-blue-600"
+                              placeholder="${formatKzNumber(netPayable)}"
+                              class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                             />
                           </div>
-                          <div class="flex flex-col justify-end text-right">
-                            <span class="text-[11px] text-amber-800 font-medium">Conta corrente</span>
-                            <span class="h-11 flex items-center justify-end text-sm font-bold font-mono text-amber-700 tabular-nums">
-                              ${formatKzNumber(liveInvoice.amountDue || 0)} Kz
-                            </span>
+                          <div>
+                            <label for="transfer-ref-input" class="block text-[11px] text-slate-600 mb-1">${
+                              this.paymentMethod === 'Transferência'
+                                ? 'N.º Referência da transferência (opcional)'
+                                : 'N.º Comprovativo TPA (opcional)'
+                            }</label>
+                            <input
+                              id="transfer-ref-input"
+                              type="text"
+                              maxlength="80"
+                              data-field="transfer-ref-live"
+                              value="${escapeHtml(this.transferReference)}"
+                              placeholder="${this.paymentMethod === 'Transferência' ? 'Ex: TRF-984210 / BAI' : 'Ex: TPA-00419'}"
+                              class="w-full h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
+                            />
                           </div>
-                        </div>
-                        ${
-                          this.selectedCustomerId === directCustId && this.docType === 'FR'
-                            ? `<div class="text-[11px] text-amber-800">Selecione ou cadastre o cliente acima para registar venda a crédito.</div>`
-                            : ''
-                        }
-                      </div>
-                    `
-                      : `
-                      <!-- Pagamento Combinado (Dinheiro + Multicaixa + Transferência) -->
-                      <div class="space-y-1.5 bg-white border border-slate-200 rounded-lg p-2">
-                        ${(['Dinheiro', 'Multicaixa', 'Transferência'] as DirectPaymentMethod[])
-                          .map(
-                            (m) => `
-                            <div class="flex items-center gap-1.5">
-                              <span class="w-24 text-xs text-slate-700 shrink-0">${m}</span>
+                        </div>`
+                      : this.paymentMethod === 'Crédito'
+                        ? `<div class="space-y-2">
+                            <div class="flex items-center justify-between gap-3">
+                              <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Entrada Kz)</label>
                               <input
-                                id="split-amt-${m}"
+                                id="amount-received-input"
                                 type="text"
                                 inputmode="decimal"
-                                data-field="split-amount-live"
-                                data-id="${m}"
-                                value="${escapeHtml(this.splitInputs[m])}"
+                                data-field="amount-received"
+                                value="${escapeHtml(this.amountReceivedInput)}"
                                 placeholder="0,00"
-                                class="flex-1 h-10 px-2 bg-slate-50 border border-slate-200 rounded text-xs font-mono font-semibold text-right tabular-nums focus:outline-none focus:border-blue-600"
+                                class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                               />
-                              <button
-                                type="button"
-                                data-action="fill-split-remainder"
-                                data-value="${m}"
-                                class="h-10 px-3 rounded border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
-                              >Restante</button>
                             </div>
-                          `
-                          )
-                          .join('')}
-                        <div class="pt-1">
-                          <input
-                            id="transfer-ref-input"
-                            type="text"
-                            maxlength="80"
-                            data-field="transfer-ref-live"
-                            value="${escapeHtml(this.transferReference)}"
-                            placeholder="N.º referência transferência / comprovativo TPA (se aplicável)"
-                            class="w-full h-10 px-2 bg-slate-50 border border-slate-200 rounded text-xs font-mono focus:outline-none focus:border-blue-600"
-                          />
-                        </div>
-                        <div class="flex items-center justify-between text-xs pt-1 border-t border-slate-100 tabular-nums">
-                          <span class="text-slate-600">Soma: <strong class="font-mono text-slate-900">${formatKzNumber(liveInvoice.amountReceived)} Kz</strong></span>
-                          ${
-                            (liveInvoice.amountDue || 0) > 0
-                              ? `<span class="text-amber-800 font-semibold font-mono">Em dívida: ${formatKzNumber(liveInvoice.amountDue!)} Kz</span>`
-                              : `<span class="text-emerald-700 font-semibold font-mono">Troco: ${formatKzNumber(liveInvoice.changeAmount)} Kz</span>`
-                          }
-                        </div>
-                      </div>
-                    `
-              }
+                            ${
+                              this.selectedCustomerId === directCustId && this.docType === 'FR'
+                                ? `<div class="text-[11px] text-amber-800">Selecione ou cadastre o cliente acima para registar venda a crédito.</div>`
+                                : ''
+                            }
+                          </div>`
+                        : `<div class="space-y-2">
+                            ${(['Dinheiro', 'Multicaixa', 'Transferência'] as DirectPaymentMethod[])
+                              .map(
+                                (m) => `
+                                <div class="flex items-center gap-1.5">
+                                  <span class="w-24 text-xs text-slate-700 shrink-0">${m}</span>
+                                  <input
+                                    id="split-amt-${m}"
+                                    type="text"
+                                    inputmode="decimal"
+                                    data-field="split-amount-live"
+                                    data-id="${m}"
+                                    value="${escapeHtml(this.splitInputs[m])}"
+                                    placeholder="0,00"
+                                    class="flex-1 h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-semibold text-right tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    data-action="fill-split-remainder"
+                                    data-value="${m}"
+                                    class="min-h-[44px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                                  >Restante</button>
+                                </div>
+                              `
+                              )
+                              .join('')}
+                            <input
+                              id="transfer-ref-input"
+                              type="text"
+                              maxlength="80"
+                              data-field="transfer-ref-live"
+                              value="${escapeHtml(this.transferReference)}"
+                              placeholder="N.º referência transferência / comprovativo TPA (opcional)"
+                              class="w-full h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
+                            />
+                            <div class="flex items-center justify-between text-xs pt-1">
+                              <span class="text-slate-600">Valor Recebido (Soma)</span>
+                              <span class="font-mono font-bold text-slate-900">${formatKzNumber(liveInvoice.amountReceived)} Kz</span>
+                            </div>
+                          </div>`
+                }
+
+                <!-- 3. Troco (ou Em Conta Corrente) -->
+                <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                  ${
+                    (liveInvoice.amountDue || 0) > 0
+                      ? `<span class="text-xs font-semibold text-amber-800">${
+                          this.paymentMethod === 'Crédito' ? 'Em Conta Corrente' : 'Valor em Falta'
+                        }</span>
+                         <span class="text-base font-bold font-mono text-amber-700">
+                           ${formatKzNumber(liveInvoice.amountDue!)} Kz
+                         </span>`
+                      : `<span class="text-xs font-semibold text-slate-700">Troco</span>
+                         <span class="text-base font-bold font-mono text-emerald-700">
+                           ${formatKzNumber(liveInvoice.changeAmount)} Kz
+                         </span>`
+                  }
+                </div>
+              </div>
 
               ${(() => {
                 if (this.docType !== 'FR' || this.selectedCustomerId === directCustId) return '';
@@ -20721,38 +20875,38 @@ export class SilaBillingApp {
               }
 
               <div class="space-y-1.5 pt-1">
-                <div class="flex flex-col sm:flex-row items-stretch gap-2">
+                <div class="flex flex-col-reverse sm:flex-row items-stretch gap-2">
                   <button
                     type="button"
                     data-action="emit-invoice"
                     data-value="save"
-                    title="Regista e assina o documento fiscal sem abrir a janela de impressão (Atalho: F4 ou Ctrl+Enter)"
+                    title="Emite e assina o documento fiscal apenas, sem abrir a impressão (Atalho: F4 ou Ctrl+Enter)"
                     ${this.cart.length === 0 || this.isEmitting || isSuspended ? 'disabled' : ''}
                     class="sm:flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     ${ICONS.check}
-                    <span>${this.docType === 'FP' ? 'Guardar Proforma (Sem Imprimir)' : 'Concluir (Sem Imprimir)'}</span>
+                    <span>${this.docType === 'FP' ? 'Guardar Proforma (Sem Imprimir)' : 'Emitir (Sem Imprimir)'}</span>
                   </button>
                   <button
                     type="button"
                     data-action="emit-invoice"
                     data-value="print"
-                    title="Regista o documento fiscal e abre de imediato a impressão"
+                    title="Emite o documento fiscal e dispara de imediato a impressão"
                     ${this.cart.length === 0 || this.isEmitting || isSuspended ? 'disabled' : ''}
-                    class="sm:flex-[1.3] min-h-[48px] px-3.5 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm shadow-blue-600/20 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    class="sm:flex-[1.35] min-h-[48px] px-3.5 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm shadow-blue-600/20 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     ${ICONS.printer}
                     <span>${
                       this.docType === 'FP'
                         ? 'Emitir Proforma e Imprimir'
                         : isA4
-                          ? 'Emitir e Imprimir (A4)'
-                          : 'Emitir e Imprimir (Talão)'
+                          ? 'Emitir e Imprimir A4'
+                          : 'Emitir e Imprimir Talão'
                     }</span>
                   </button>
                 </div>
                 <p class="text-[11px] text-slate-600 text-center leading-snug">
-                  Ambos registam e assinam o documento fiscal — a diferença é apenas abrir a impressão.
+                  Ambos os botões registam e assinam uma única vez na AGT — escolha apenas se pretende imprimir agora.
                 </p>
               </div>
             </div>
@@ -20854,6 +21008,28 @@ export class SilaBillingApp {
                             })()
                     }
                   </div>
+                  ${
+                    this.pendingAutoPreviewEmitMode && this.cart.length > 0
+                      ? `<div class="relative z-10 p-3 border-t border-blue-200 bg-blue-50/90 space-y-2 shrink-0">
+                          <div class="text-xs font-semibold text-blue-900 text-center">
+                            Pré-visualização antes da emissão — confirme para registar na AGT.
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-action="cancel-auto-preview-emit"
+                              class="flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap"
+                            >Voltar</button>
+                            <button
+                              type="button"
+                              data-action="confirm-auto-preview-emit"
+                              ${this.isEmitting || isSuspended ? 'disabled' : ''}
+                              class="flex-[1.5] min-h-[44px] px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap"
+                            >${this.pendingAutoPreviewEmitMode === 'print' ? 'Confirmar e Imprimir' : 'Confirmar Emissão'}</button>
+                          </div>
+                        </div>`
+                      : ''
+                  }
                 </section>`
               : ''
           }
@@ -20922,21 +21098,21 @@ export class SilaBillingApp {
                   </div>
                   ${
                     this.cart.length > 0
-                      ? `<div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-stretch justify-end gap-2 shrink-0">
+                      ? `<div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col-reverse sm:flex-row items-stretch justify-end gap-2 shrink-0">
                           <button
                             type="button"
                             data-action="emit-invoice"
                             data-value="save"
                             ${this.isEmitting || isSuspended ? 'disabled' : ''}
                             class="min-h-[44px] px-4 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100"
-                          >${this.docType === 'FP' ? 'Guardar Proforma (Sem Imprimir)' : 'Concluir (Sem Imprimir)'}</button>
+                          >${this.docType === 'FP' ? 'Guardar Proforma (Sem Imprimir)' : 'Emitir (Sem Imprimir)'}</button>
                           <button
                             type="button"
                             data-action="emit-invoice"
                             data-value="print"
                             ${this.isEmitting || isSuspended ? 'disabled' : ''}
                             class="min-h-[44px] px-4 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700"
-                          >${isA4 ? 'Emitir e Imprimir (A4)' : 'Emitir e Imprimir (Talão)'}</button>
+                          >${isA4 ? 'Emitir e Imprimir A4' : 'Emitir e Imprimir Talão'}</button>
                         </div>`
                       : `<div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
                           <button
