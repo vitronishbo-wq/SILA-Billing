@@ -5,11 +5,6 @@ import {
   resolveMemberStatus,
 } from '../../src/core/rbac';
 import {
-  DEV_SANDBOX_UNIFIED_PIN,
-  isDevSandboxCompany,
-  isDevSandboxRuntime,
-} from '../../src/core/devSandbox';
-import {
   CompanyMember,
   CompanyRecord,
   CompanyRoleDefinition,
@@ -68,10 +63,6 @@ export function resolveDefaultLockMember(
     if (exact) return exact;
   }
   return activeMembers[0] || null;
-}
-
-function getSandboxTestPinForMember(_member: CompanyMember | null): string {
-  return DEV_SANDBOX_UNIFIED_PIN;
 }
 
 export type LockPillarKey = 'empresas' | 'negocios' | 'informais';
@@ -171,9 +162,6 @@ const SILA_BRAND_HERO_LOCKUP = `<div class="flex flex-col items-center text-cent
       <span class="text-white">Sila</span><span class="text-[#26a6ff]">Billing</span>
     </span>
   </div>
-  <p class="mt-1 text-xs sm:text-sm font-medium tracking-wide text-slate-200/90">
-    Facturação Descomplicada. Para Todos.
-  </p>
 </div>`;
 
 const BOTTOM_WAVE_RIBBON = `<svg
@@ -211,7 +199,7 @@ const BOTTOM_WAVE_RIBBON = `<svg
   />
 </svg>`;
 
-const GLOBE_ICON = `<svg class="w-4 h-4 text-sky-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+const GLOBE_ICON = `<svg class="w-4 h-4 text-slate-400/65 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <circle cx="12" cy="12" r="9.5" />
   <path d="M2.5 12h19" />
   <path d="M12 2.5a14 14 0 0 1 0 19a14 14 0 0 1 0-19Z" />
@@ -373,7 +361,6 @@ export function renderTerminalLockScreen(params: {
     isOnline,
     isSignedIn,
     signedInEmail,
-    isPlatformAdmin,
     ownerRecoveryStep = 'NONE',
     pinErrorShake = false,
   } = params;
@@ -399,23 +386,19 @@ export function renderTerminalLockScreen(params: {
     : { locked: false, remainingSeconds: 0 };
 
   const companyName = company.profile.shortName || company.profile.legalName;
-  const agtEnvLabel =
-    company.profile.agtEnvironment === 'PRODUCAO' ? 'Produção AGT' : 'Simulação';
-  const connectivityLabel = isOnline ? 'Ligado' : 'Offline';
-  const isSandboxDev = isDevSandboxRuntime() && isDevSandboxCompany(company);
   const sanitizedPinLength = Math.max(0, Math.min(6, String(pinInput || '').length));
 
   const memberSelectHtml = `<select
     id="lock-screen-member-select"
     aria-label="Operador"
-    class="w-full h-11 px-3.5 rounded-xl bg-[#04102c]/90 border border-blue-300/20 hover:border-blue-300/40 text-sm font-medium text-white focus:outline-none focus:border-sky-400 transition-colors"
+    class="w-full h-11 px-3.5 rounded-xl bg-[#04102c]/65 border border-slate-400/15 hover:border-slate-400/30 text-sm font-normal text-slate-300/80 focus:outline-none focus:border-slate-400/50 focus:text-slate-200 transition-colors"
   >
     ${activeMembers
       .map((m) => {
         const mLock = isPinCurrentlyLocked(m);
         const roleLabel = getMemberRoleDisplayName(m, roles);
         const suffix = mLock.locked ? ` · Bloqueado (${mLock.remainingSeconds}s)` : '';
-        return `<option value="${escapeHtml(m.id)}" ${
+        return `<option value="${escapeHtml(m.id)}" class="bg-[#071636] text-slate-200" ${
           selectedMember?.id === m.id ? 'selected' : ''
         }>${escapeHtml(m.displayName)} (${escapeHtml(roleLabel)})${suffix}</option>`;
       })
@@ -492,58 +475,30 @@ export function renderTerminalLockScreen(params: {
             <div class="flex items-center justify-center gap-2 max-w-full">
               ${
                 companies.length > 1
-                  ? `<div class="inline-flex items-center gap-2 h-9 px-3 rounded-xl bg-[#07183c]/80 backdrop-blur-md border border-blue-300/20 hover:border-blue-300/35 max-w-full transition-colors">
+                  ? `<div class="inline-flex items-center gap-2 h-9 px-3 rounded-xl bg-[#07183c]/45 backdrop-blur-md border border-slate-400/15 hover:border-slate-400/30 max-w-full transition-colors">
                       ${GLOBE_ICON}
                       <select
                         id="lock-screen-company-select"
                         aria-label="Seleccionar empresa"
-                        class="bg-transparent max-w-[270px] sm:max-w-[320px] text-xs sm:text-sm font-semibold text-white focus:outline-none truncate cursor-pointer"
+                        class="bg-transparent max-w-[270px] sm:max-w-[320px] text-xs sm:text-sm font-medium text-slate-300/80 focus:outline-none truncate cursor-pointer"
                       >
                         ${companies
                           .map(
                             (c) =>
-                              `<option value="${escapeHtml(c.id)}" class="bg-[#071636] text-white" ${c.id === company.id ? 'selected' : ''}>${escapeHtml(
+                              `<option value="${escapeHtml(c.id)}" class="bg-[#071636] text-slate-200" ${c.id === company.id ? 'selected' : ''}>${escapeHtml(
                                 c.profile.shortName || c.profile.legalName
                               )} - NIF ${escapeHtml(c.profile.nif)}</option>`
                           )
                           .join('')}
                       </select>
                     </div>`
-                  : `<div class="inline-flex items-center gap-2 h-9 px-3.5 rounded-xl bg-[#07183c]/75 backdrop-blur-md border border-blue-300/18 max-w-full">
+                  : `<div class="inline-flex items-center gap-2 h-9 px-3.5 rounded-xl bg-[#07183c]/45 backdrop-blur-md border border-slate-400/15 max-w-full">
                       ${GLOBE_ICON}
-                      <h1 class="text-xs sm:text-sm font-bold tracking-tight text-white truncate max-w-[205px]">
+                      <h1 class="text-xs sm:text-sm font-medium tracking-tight text-slate-300/80 truncate max-w-[205px]">
                         ${escapeHtml(companyName)}
                       </h1>
-                      <span class="text-xs font-mono text-slate-300 tabular-nums shrink-0">NIF ${escapeHtml(company.profile.nif)}</span>
+                      <span class="text-xs font-mono text-slate-400/70 tabular-nums shrink-0">NIF ${escapeHtml(company.profile.nif)}</span>
                     </div>`
-              }
-            </div>
-
-            <div class="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-300/90" aria-label="Estado do terminal">
-              <span class="${company.profile.agtEnvironment === 'PRODUCAO' ? 'text-sky-300 font-medium' : 'text-slate-300'}">${escapeHtml(agtEnvLabel)}</span>
-              <span aria-hidden="true" class="text-slate-500">·</span>
-              <span class="inline-flex items-center gap-1.5 ${isOnline ? 'text-emerald-300/95' : 'text-amber-300'}">
-                <span class="w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-400'}" aria-hidden="true"></span>
-                <span>${escapeHtml(connectivityLabel)}</span>
-              </span>
-              ${
-                isSandboxDev
-                  ? `<span aria-hidden="true" class="text-slate-500">·</span>
-                     <span class="text-sky-300/90">Sandbox Dev</span>`
-                  : ''
-              }
-              ${
-                isPlatformAdmin
-                  ? `<span aria-hidden="true" class="text-slate-500">·</span>
-                     <button
-                       type="button"
-                       data-action="open-master-admin"
-                       class="inline-flex items-center gap-1 text-slate-200 hover:text-white font-medium transition-colors whitespace-nowrap"
-                     >
-                       ${ICONS.shield}
-                       <span>VITRONIS</span>
-                     </button>`
-                  : ''
               }
             </div>
           </header>
@@ -558,7 +513,7 @@ export function renderTerminalLockScreen(params: {
                     Nenhum operador activo neste terminal. Contacte o Proprietário ou entre com a conta Google autorizada.
                   </div>`
                 : `<div class="space-y-1.5">
-                    <label for="lock-screen-member-select" class="block text-xs font-semibold tracking-wide text-slate-300">Operador</label>
+                    <label for="lock-screen-member-select" class="block text-xs font-normal tracking-wide text-slate-400/75">Operador</label>
                     ${memberSelectHtml}
                   </div>`
             }
@@ -743,12 +698,7 @@ export function renderTerminalLockScreen(params: {
                         <input type="hidden" name="memberId" value="${escapeHtml(selectedMember.id)}" />
                         <div>
                           <div class="flex items-center justify-between gap-2 mb-2">
-                            <label for="terminal-unlock-pin-input" class="block text-xs font-semibold tracking-wide text-slate-300">Introduza o seu PIN (4 a 6 dígitos)</label>
-                            ${
-                              isSandboxDev
-                                ? `<span class="text-[11px] font-mono text-sky-300/95 tabular-nums whitespace-nowrap shrink-0">PIN dev: ${escapeHtml(getSandboxTestPinForMember(selectedMember))}</span>`
-                                : ''
-                            }
+                            <label for="terminal-unlock-pin-input" class="block text-xs font-normal tracking-wide text-slate-400/75">Introduza o seu PIN (4 a 6 dígitos)</label>
                           </div>
                           <div id="lock-pin-slots-shell" class="relative ${pinErrorShake ? 'sila-pin-shake' : ''}">
                             <input
@@ -778,38 +728,58 @@ export function renderTerminalLockScreen(params: {
                           ${ICONS.unlock}
                           <span>${isSubmitting ? 'A verificar...' : 'Desbloquear Terminal'}</span>
                         </button>
-                        ${
-                          isSelectedOwner
-                            ? `<button
-                                type="button"
-                                data-action="lock-owner-recovery-open"
-                                class="w-full pt-0.5 text-center text-xs sm:text-sm font-medium text-slate-300/90 hover:text-sky-300 transition-colors"
-                              >Esqueceu o PIN do Proprietário?</button>`
-                            : ''
-                        }
+                        <div class="pt-0.5 flex items-center justify-center gap-2.5">
+                          ${
+                            isSelectedOwner
+                              ? `<button
+                                  type="button"
+                                  data-action="lock-owner-recovery-open"
+                                  class="text-xs font-normal text-slate-400/65 hover:text-slate-200 transition-colors"
+                                >Esqueceu o PIN?</button>`
+                              : ''
+                          }
+                          ${
+                            !isSignedIn
+                              ? `<button
+                                   type="button"
+                                   data-action="signin-google"
+                                   aria-label="Entrar com Google"
+                                   title="Entrar com Google"
+                                   ${!isOnline ? 'disabled' : ''}
+                                   class="h-7 w-7 rounded-full border border-slate-400/20 bg-[#07183c]/60 hover:bg-[#0d2457]/90 hover:border-blue-300/40 active:scale-[0.96] disabled:opacity-40 inline-flex items-center justify-center transition-all duration-150 shrink-0"
+                                 >
+                                   ${GOOGLE_G_MARK}
+                                 </button>`
+                              : ''
+                          }
+                        </div>
                       </form>
                     `
             }
           </section>
 
-          <!-- Acção de conta Google centrada discretamente abaixo do cartão -->
-          <div class="mt-4 flex items-center justify-center gap-2.5 text-xs sm:text-sm text-slate-300">
-            ${
-              isSignedIn
-                ? `<span class="font-mono text-xs text-slate-200 truncate max-w-[230px]">${escapeHtml(signedInEmail)}</span>
+          ${
+            isSignedIn
+              ? `<div class="mt-3.5 flex items-center justify-center gap-2.5 text-xs text-slate-400/80">
+                   <span class="font-mono text-xs text-slate-300/85 truncate max-w-[230px]">${escapeHtml(signedInEmail)}</span>
                    <span aria-hidden="true" class="text-slate-500">·</span>
-                   <button type="button" data-action="signout-google" class="text-xs sm:text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap">Terminar Sessão</button>`
-                : `<button
-                     type="button"
-                     data-action="signin-google"
-                     ${!isOnline ? 'disabled' : ''}
-                     class="h-10 px-5 rounded-xl border border-blue-300/22 bg-[#07183c]/75 backdrop-blur-md hover:bg-[#0d2457]/90 hover:border-blue-300/40 active:scale-[0.985] disabled:opacity-40 text-xs sm:text-sm font-medium text-slate-100 inline-flex items-center justify-center gap-2.5 transition-all duration-150 whitespace-nowrap shadow-[0_8px_24px_-12px_rgba(2,8,28,0.85)]"
-                   >
-                     ${GOOGLE_G_MARK}
-                     <span>Entrar com Google</span>
-                   </button>`
-            }
-          </div>
+                   <button type="button" data-action="signout-google" class="text-xs font-normal text-slate-300/85 hover:text-white transition-colors whitespace-nowrap">Terminar Sessão</button>
+                 </div>`
+              : !selectedMember || isOwnerInitialSetup || !selectedMember.pinHash || activeRecoveryStep !== 'NONE'
+                ? `<div class="mt-3.5 flex items-center justify-center">
+                     <button
+                       type="button"
+                       data-action="signin-google"
+                       aria-label="Entrar com Google"
+                       title="Entrar com Google"
+                       ${!isOnline ? 'disabled' : ''}
+                       class="h-9 w-9 rounded-full border border-slate-400/20 bg-[#07183c]/70 backdrop-blur-md hover:bg-[#0d2457]/90 hover:border-blue-300/40 active:scale-[0.96] disabled:opacity-40 inline-flex items-center justify-center transition-all duration-150"
+                     >
+                       ${GOOGLE_G_MARK}
+                     </button>
+                   </div>`
+                : ''
+          }
 
           <!-- Manifesto & 3 Pilares em Tablet/Mobile abaixo do foco de desbloqueio -->
           <aside class="lg:hidden w-full mt-7 pt-5 border-t border-blue-300/15">

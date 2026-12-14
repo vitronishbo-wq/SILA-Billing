@@ -2136,7 +2136,7 @@ export class SilaBillingApp {
     this.lastUserActivityMs = Date.now();
   }
 
-  private lockTerminal(reason?: string): void {
+  private lockTerminal(reason?: string, showUiBanner = true): void {
     const previous = this.getUnlockedMember();
     if (previous && this.activeCompany.id) {
       void this.appendSecurityAuditEvent({
@@ -2151,7 +2151,7 @@ export class SilaBillingApp {
     this.lockPinInput = '';
     this.lockPinConfirmInput = '';
     this.lockErrorMessage = null;
-    this.lockReasonMessage = reason || null;
+    this.lockReasonMessage = showUiBanner && reason ? reason : null;
     this.lockOwnerRecoveryStep = 'NONE';
     this.lockOwnerRecoveryVerifiedAtMs = 0;
     this.lockOwnerRecoveryVerifiedCompanyId = null;
@@ -6325,7 +6325,7 @@ export class SilaBillingApp {
         break;
       }
       case 'lock-terminal-now': {
-        this.lockTerminal('Terminal bloqueado manualmente pelo operador.');
+        this.lockTerminal('Terminal bloqueado manualmente pelo operador.', false);
         break;
       }
       case 'lock-and-switch-member': {
