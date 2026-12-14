@@ -7676,6 +7676,9 @@ export class SilaBillingApp {
         if (!this.canManageCatalog()) return;
         if (!this.showQuickProductForm && this.blockActionForExpiredTrial()) return;
         this.showQuickProductForm = !this.showQuickProductForm;
+        if (this.showQuickProductForm) {
+          this.mobilePane = 'CATALOG';
+        }
         this.quickProductError = null;
         if (this.showQuickProductForm) {
           const maxNumericCode = this.products.reduce((max, p) => {
@@ -18996,18 +18999,58 @@ export class SilaBillingApp {
 
   private renderPosTopUtilityStrip(isSimple: boolean, canViewMaster: boolean): string {
     const isA4 = this.previewFormat === 'A4';
+    const canManageCat = this.canManageCatalog();
+    const isSuspended = this.isCompanySuspended();
     const hasSaleOps =
       this.cart.length > 0 ||
       this.suspendedSales.length > 0 ||
       (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
 
     return `
-      <div class="relative z-20 px-3 py-1 bg-white/95 border-b border-slate-200 shrink-0">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[11px] font-medium text-slate-600 tabular-nums truncate">
-              ${escapeHtml(this.docType === 'FR' ? 'Factura / Recibo' : 'Proforma')} · Caixa ${escapeHtml(this.cashier)} · Op. ${escapeHtml(this.operator)}
-            </span>
+      <div class="relative z-20 px-2.5 py-1 bg-white/95 border-b border-slate-200 shrink-0">
+        <div class="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 text-xs">
+          <div class="flex-1 min-w-[220px] flex items-center gap-1.5">
+            <div class="relative flex-1 min-w-0">
+              <span class="text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">${ICONS.search}</span>
+              <input
+                id="pos-search-input"
+                type="text"
+                autocomplete="off"
+                data-field="pos-search"
+                value="${escapeHtml(this.posSearch)}"
+                placeholder="Pesquisar artigo, código ou leitor de barras (F2)..."
+                class="w-full h-9 pl-8 ${this.posSearch ? 'pr-9' : 'pr-3'} text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-lg placeholder-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white transition-colors"
+              />
+              ${
+                this.posSearch
+                  ? `<button
+                      type="button"
+                      data-action="clear-pos-search"
+                      aria-label="Limpar pesquisa"
+                      title="Limpar pesquisa (Esc)"
+                      class="h-8 w-8 absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center justify-center rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
+                    >${ICONS.close}</button>`
+                  : ''
+              }
+            </div>
+            ${
+              canManageCat
+                ? `<button
+                    type="button"
+                    data-action="toggle-quick-product"
+                    ${isSuspended ? 'disabled' : ''}
+                    title="Cadastro rápido de artigo diretamente no POS"
+                    class="h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                      this.showQuickProductForm
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }"
+                  >
+                    ${ICONS.plus}
+                    <span>Novo Artigo</span>
+                  </button>`
+                : ''
+            }
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
@@ -19015,7 +19058,7 @@ export class SilaBillingApp {
               type="button"
               data-action="toggle-pos-preview"
               title="${this.posPreviewExpanded ? 'Recolher pré-visualização do documento' : 'Pré-visualizar documento antes ou após emissão'}"
-              class="hidden lg:inline-flex min-h-[34px] px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+              class="hidden lg:inline-flex h-9 px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
                 this.posPreviewExpanded
                   ? 'bg-blue-600 text-white border-blue-600'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -19031,7 +19074,7 @@ export class SilaBillingApp {
                 data-action="toggle-pos-actions-menu"
                 aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
                 title="Configurações da venda, pré-visualização, vendas em espera e trocas"
-                class="min-h-[34px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                class="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
                   this.showPosActionsMenu || this.showOptionsDrawer
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -19317,56 +19360,11 @@ export class SilaBillingApp {
         </div>
 
         <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          <!-- COLUNA 1: Pesquisa Rápida, Stock & Cadastro Rápido de Artigo -->
+          <!-- COLUNA 1: Filtros Compactos, Stock & Cadastro Rápido de Artigo -->
           <section class="${showInlinePreview ? (isA4 ? 'lg:col-span-4' : 'lg:col-span-5') : 'lg:col-span-7'} flex flex-col border-r border-slate-200 bg-transparent overflow-hidden ${
             this.mobilePane === 'CATALOG' ? 'flex' : 'hidden lg:flex'
           }">
-            <div class="p-3 border-b border-slate-200 bg-white space-y-2 shrink-0">
-              <!-- Pesquisa principal em destaque + Cadastro rápido de artigo -->
-              <div class="flex items-center gap-2">
-                <div class="relative flex-1 min-w-0">
-                  <span class="text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">${ICONS.search}</span>
-                  <input
-                    id="pos-search-input"
-                    type="text"
-                    autocomplete="off"
-                    data-field="pos-search"
-                    value="${escapeHtml(this.posSearch)}"
-                    placeholder="Pesquisar artigo, código ou leitor de barras (F2)..."
-                    class="w-full min-h-[44px] h-11 pl-9 ${this.posSearch ? 'pr-11' : 'pr-3'} text-sm bg-slate-50 border border-slate-300 rounded-lg placeholder-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white transition-colors"
-                  />
-                  ${
-                    this.posSearch
-                      ? `<button
-                          type="button"
-                          data-action="clear-pos-search"
-                          aria-label="Limpar pesquisa"
-                          title="Limpar pesquisa (Esc)"
-                          class="h-10 w-10 absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center justify-center rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
-                        >${ICONS.close}</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  canManageCat
-                    ? `<button
-                        type="button"
-                        data-action="toggle-quick-product"
-                        ${isSuspended ? 'disabled' : ''}
-                        title="Cadastro rápido de artigo diretamente no POS"
-                        class="min-h-[44px] px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-                          this.showQuickProductForm
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }"
-                      >
-                        ${ICONS.plus}
-                        <span>Novo Artigo</span>
-                      </button>`
-                    : ''
-                }
-              </div>
-
+            <div class="px-2.5 py-1.5 border-b border-slate-200 bg-white space-y-1.5 shrink-0">
               ${
                 this.showQuickProductForm && canManageCat
                   ? `<form
@@ -19534,7 +19532,7 @@ export class SilaBillingApp {
                   <select
                     aria-label="Filtrar catálogo por categoria"
                     data-field="pos-category"
-                    class="w-full min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 truncate"
+                    class="w-full min-h-[36px] h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 truncate"
                   >
                     <option value="ALL" ${this.posCategoryFilter === 'ALL' ? 'selected' : ''}>Categoria: Todas (${activeProducts.length})</option>
                     ${orderedCategories
@@ -19559,7 +19557,7 @@ export class SilaBillingApp {
                         return `<select
                           aria-label="Filtrar catálogo por imposto ou stock"
                           data-field="pos-catalog-filter"
-                          class="min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
+                          class="min-h-[36px] h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
                         >
                           <option value="ALL" ${currentCatalogFilter === 'ALL' ? 'selected' : ''}>Filtro: Todos</option>
                           <option value="TAX_14" ${currentCatalogFilter === 'TAX_14' ? 'selected' : ''}>IVA 14%</option>
@@ -19569,11 +19567,11 @@ export class SilaBillingApp {
                       })()
                     : ''
                 }
-                ${renderCatalogViewModeSelector(this.catalogViewMode)}
+                ${renderCatalogViewModeSelector(this.catalogViewMode, true)}
               </div>
             </div>
 
-            <div id="pos-touch-catalog-scroll" class="flex-1 overflow-y-auto p-3">
+            <div id="pos-touch-catalog-scroll" class="flex-1 overflow-y-auto px-2.5 py-2">
               ${
                 visibleProducts.length === 0
                   ? posSuggestions.length > 0

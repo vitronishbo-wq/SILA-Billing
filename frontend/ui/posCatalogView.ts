@@ -88,14 +88,18 @@ export function writeCatalogViewModePreference(
   }
 }
 
-export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
+export function renderCatalogViewModeSelector(
+  mode: CatalogViewMode,
+  compact = false
+): string {
+  const heightClasses = compact ? 'min-h-[36px] h-9' : 'min-h-[44px] h-11';
   return `
     <div class="shrink-0">
       <select
         aria-label="Modo de visualização do catálogo"
         data-field="catalog-view-mode"
         title="Modo de visualização do catálogo (Lista compacta ou Touch com fotos)"
-        class="min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
+        class="${heightClasses} px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
       >
         <option value="list" ${mode === 'list' ? 'selected' : ''}>Vista: Lista</option>
         <option value="touch" ${mode === 'touch' ? 'selected' : ''}>Vista: Touch (Fotos)</option>
