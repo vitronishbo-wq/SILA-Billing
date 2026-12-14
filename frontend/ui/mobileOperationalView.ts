@@ -22,6 +22,7 @@ import {
 import {
   buildFinancialIntelligenceSnapshot,
 } from '../../src/core/financialIntelligence';
+import { searchProductsSmart } from '../../src/core/smartSearch';
 import {
   AppSettings,
   CartDraftItem,
@@ -173,6 +174,21 @@ export interface MobileOperationalProps {
   productPhotoUrls?: ReadonlyMap<string, string>;
   mobilePreviewOpen?: boolean;
   mobilePreviewHtml?: string;
+  mobileCameraScannerOpen?: boolean;
+  mobileCameraScannerError?: string | null;
+  mobileCameraBarcodeSupported?: boolean;
+  quickProductDraft?: {
+    code?: string;
+    barcode?: string;
+    name?: string;
+    category?: string;
+    costPrice?: string;
+    price?: string;
+    unit?: string;
+    ivaRate?: TaxRate;
+    trackStock?: boolean;
+    stockQty?: string;
+  };
 }
 
 function escapeHtml(raw: string): string {
@@ -240,13 +256,15 @@ export function renderMobileOperationalView(props: MobileOperationalProps): stri
               nextSku,
               props.quickProductError,
               Boolean(props.canViewCostPrices),
-              Boolean(props.canViewProfitsMargins)
+              Boolean(props.canViewProfitsMargins),
+              props.quickProductDraft
             )
           : ''
       }
       ${props.showQuickCustomerModal ? renderMobileQuickCustomerModal(props) : ''}
       ${props.showQuickCompanyModal ? renderMobileQuickCompanyModal(props) : ''}
       ${props.showCustomerPickerModal ? renderMobileCustomerPickerModal(props) : ''}
+      ${props.mobileCameraScannerOpen ? renderMobileCameraScannerModal(props) : ''}
     </div>
   `;
 }
@@ -590,17 +608,11 @@ function renderMobileProducts(props: MobileOperationalProps): string {
   const canViewCostPrices = Boolean(props.canViewCostPrices);
   const canViewProfitsMargins = Boolean(props.canViewProfitsMargins);
   const canSellPos = Boolean(props.canSellPos);
-  const query = (mobileProductSearchInput || '').trim().toLowerCase();
+  const query = (mobileProductSearchInput || '').trim();
 
   const filtered = query
-    ? products.filter(
-        (p) =>
-          p.name.toLowerCase().includes(query) ||
-          p.code.toLowerCase().includes(query) ||
-          (p.barcode && p.barcode.toLowerCase().includes(query)) ||
-          (p.category && p.category.toLowerCase().includes(query))
-      )
-    : products;
+    ? searchProductsSmart(products, query).matches
+    : [];
 
   return `
     <div class="p-3.5 flex flex-col gap-3 max-w-lg mx-auto">
@@ -661,29 +673,41 @@ function renderMobileProducts(props: MobileOperationalProps): string {
         </div>
       </div>
 
-      <!-- Barra de Pesquisa de Artigos -->
-      <div class="relative">
-        <input
-          type="text"
-          id="mobile-product-search-input"
-          value="${escapeHtml(mobileProductSearchInput)}"
-          placeholder="Pesquisar por nome ou código..."
-          class="w-full h-11 pl-10 pr-11 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500"
-        />
-        <span class="absolute left-3 top-3 text-slate-400 pointer-events-none">${ICONS.search}</span>
-        ${
-          mobileProductSearchInput
-            ? `<button
-                type="button"
-                data-action="mobile-clear-product-search"
-                aria-label="Limpar pesquisa"
-                class="h-9 w-9 absolute right-1 top-1 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
-              >${ICONS.close}</button>`
-            : ''
-        }
+      <!-- Barra de Pesquisa de Artigos + Câmara -->
+      <div class="flex items-center gap-2">
+        <div class="relative flex-1 min-w-0">
+          <input
+            type="text"
+            id="mobile-product-search-input"
+            value="${escapeHtml(mobileProductSearchInput)}"
+            placeholder="Procurar por nome inicial ou código..."
+            class="w-full h-11 pl-10 pr-11 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500"
+          />
+          <span class="absolute left-3 top-3 text-slate-400 pointer-events-none">${ICONS.search}</span>
+          ${
+            mobileProductSearchInput
+              ? `<button
+                  type="button"
+                  data-action="mobile-clear-product-search"
+                  aria-label="Limpar pesquisa"
+                  class="h-9 w-9 absolute right-1 top-1 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+                >${ICONS.close}</button>`
+              : ''
+          }
+        </div>
+        <button
+          type="button"
+          data-action="mobile-open-camera-scanner"
+          data-value="PRODUCTS"
+          aria-label="Ler código com a câmara"
+          title="Ler código de barras com a câmara"
+          class="h-11 w-11 rounded-xl bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white flex items-center justify-center shrink-0 active:scale-95 transition-colors"
+        >
+          ${ICONS.camera}
+        </button>
       </div>
 
-      <!-- Lista de Artigos com Isolamento de Custos/Margens -->
+      <!-- Resultados da Pesquisa (Lista oculta por defeito no mobile para reduzir ruído visual) -->
       <div class="flex flex-col gap-2.5">
         ${
           filtered.length === 0
@@ -694,7 +718,7 @@ function renderMobileProducts(props: MobileOperationalProps): string {
                       ? 'Ainda não tem artigos cadastrados. Toque em «+ Novo» ou «Importar» acima para começar.'
                       : query
                         ? `Nenhum artigo encontrado para «${escapeHtml(mobileProductSearchInput)}».`
-                        : 'Nenhum artigo disponível com os filtros actuais.'
+                        : `Catálogo com ${products.length} artigo(s) pronto. Procure pelas iniciais do nome, código ou use a câmara.`
                   }
                 </p>
                 ${
@@ -937,22 +961,12 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
       nif: '999999999',
     };
 
-  // Filtragem de produtos para pesquisa no telemóvel
-  const query = (mobileProductSearchInput || '').trim().toLowerCase();
+  // Filtragem de produtos para pesquisa no telemóvel (lista oculta até pesquisar ou ler código)
+  const query = (mobileProductSearchInput || '').trim();
   const activeCatalogProducts = products.filter((p) => p.active !== false);
   const searchResults = query
-    ? activeCatalogProducts
-        .filter(
-          (p) =>
-            p.name.toLowerCase().includes(query) ||
-            p.code.toLowerCase().includes(query) ||
-            (p.barcode && p.barcode.toLowerCase().includes(query))
-        )
-        .slice(0, 12)
+    ? searchProductsSmart(activeCatalogProducts, query).matches.slice(0, 12)
     : [];
-
-  const quickCatalogProducts = !query ? activeCatalogProducts.slice(0, isSimple ? 12 : 8) : [];
-  const showQuickCatalog = !query && quickCatalogProducts.length > 0 && (isSimple || cart.length === 0);
 
   return `
     <div class="p-3.5 flex flex-col gap-3.5 max-w-lg mx-auto">
@@ -1084,25 +1098,37 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
           }
         </div>
 
-        <div class="relative">
-          <input
-            type="text"
-            id="mobile-product-search-input"
-            value="${escapeHtml(mobileProductSearchInput)}"
-            placeholder="Pesquisar produto ou código..."
-            class="w-full h-11 pl-10 pr-11 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500 transition-colors"
-          />
-          <span class="absolute left-3 top-3 text-slate-400 pointer-events-none">${ICONS.search}</span>
-          ${
-            mobileProductSearchInput
-              ? `<button
-                  type="button"
-                  data-action="mobile-clear-product-search"
-                  aria-label="Limpar pesquisa"
-                  class="h-10 w-10 absolute right-0.5 top-0.5 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
-                >${ICONS.close}</button>`
-              : ''
-          }
+        <div class="flex items-center gap-2">
+          <div class="relative flex-1 min-w-0">
+            <input
+              type="text"
+              id="mobile-product-search-input"
+              value="${escapeHtml(mobileProductSearchInput)}"
+              placeholder="Nome inicial ou código..."
+              class="w-full h-11 pl-10 pr-11 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500 transition-colors"
+            />
+            <span class="absolute left-3 top-3 text-slate-400 pointer-events-none">${ICONS.search}</span>
+            ${
+              mobileProductSearchInput
+                ? `<button
+                    type="button"
+                    data-action="mobile-clear-product-search"
+                    aria-label="Limpar pesquisa"
+                    class="h-10 w-10 absolute right-0.5 top-0.5 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+                  >${ICONS.close}</button>`
+                : ''
+            }
+          </div>
+          <button
+            type="button"
+            data-action="mobile-open-camera-scanner"
+            data-value="SALE"
+            aria-label="Ler código com a câmara"
+            title="Ler código de barras com a câmara"
+            class="h-11 w-11 rounded-xl bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white flex items-center justify-center shrink-0 active:scale-95 transition-colors"
+          >
+            ${ICONS.camera}
+          </button>
         </div>
 
         <!-- Resultados da Pesquisa (se houver query) -->
@@ -1153,58 +1179,6 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
           `
             : ''
         }
-
-        <!-- Cards Visuais Grandes com Foto do Catálogo (Simples sempre visível; Profissional/Avançado quando carrinho vazio) -->
-        ${
-          showQuickCatalog
-            ? `
-            <div class="flex flex-col gap-2 mt-1">
-              <span class="text-xs text-slate-400">Toque num artigo para adicionar ao carrinho:</span>
-              <div class="grid grid-cols-2 gap-2.5">
-                ${quickCatalogProducts
-                  .map((p) => {
-                    const photoUrl = props.productPhotoUrls?.get(p.id);
-                    const inCartQty = cart.find((c) => c.productId === p.id)?.qty || 0;
-                    return `
-                      <button
-                        type="button"
-                        data-action="mobile-add-product"
-                        data-product-id="${escapeHtml(p.id)}"
-                        class="p-2.5 rounded-xl bg-slate-900 border ${
-                          inCartQty > 0 ? 'border-blue-500/80 ring-1 ring-blue-500/40' : 'border-slate-800'
-                        } text-left hover:border-slate-700 active:scale-[0.98] transition-all flex flex-col justify-between min-h-[144px]"
-                      >
-                        <div
-                          data-photo-slot="${escapeHtml(p.id)}"
-                          class="relative w-full h-24 rounded-lg bg-slate-800/80 border border-slate-700/60 overflow-hidden flex items-center justify-center mb-2"
-                        >
-                          ${
-                            photoUrl
-                              ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(p.name)}" class="h-full w-full object-cover" loading="lazy" />`
-                              : `<div class="flex flex-col items-center justify-center gap-1 text-slate-500">
-                                  ${ICONS.package}
-                                  <span class="text-[10px] font-mono uppercase tracking-wide text-slate-400">${escapeHtml(p.code)}</span>
-                                </div>`
-                          }
-                          ${
-                            inCartQty > 0
-                              ? `<span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono font-bold tabular-nums shadow">×${inCartQty}</span>`
-                              : ''
-                          }
-                        </div>
-                        <div class="w-full space-y-0.5">
-                          <span class="text-xs font-semibold text-white line-clamp-2 leading-snug block">${escapeHtml(p.name)}</span>
-                          <span class="text-xs font-bold text-blue-400 font-mono tabular-nums block">${formatKzNumber(p.price)} Kz</span>
-                        </div>
-                      </button>
-                    `;
-                  })
-                  .join('')}
-              </div>
-            </div>
-          `
-            : ''
-        }
       </section>
 
       <!-- Lista de Artigos no Carrinho -->
@@ -1234,7 +1208,7 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
                 ${
                   products.length === 0
                     ? 'Cadastre o primeiro artigo ou importe a sua lista para iniciar a venda.'
-                    : 'Pesquise pelo nome ou código acima ou toque num cartão de produto para iniciar esta venda.'
+                    : 'Procure pelas iniciais, código ou leia com a câmara acima para adicionar artigos.'
                 }
               </p>
               ${
@@ -2442,23 +2416,24 @@ function renderMobileProductModal(
   nextSku: string,
   errorMsg?: string | null,
   canViewCostPrices = false,
-  canViewProfitsMargins = false
+  canViewProfitsMargins = false,
+  draft?: MobileOperationalProps['quickProductDraft']
 ): string {
   const isEditing = Boolean(editingProduct);
   const p = editingProduct;
 
-  const currentCode = p ? p.code : nextSku;
-  const currentBarcode = p?.barcode || '';
-  const currentName = p?.name || '';
-  const currentCategory = p?.category || 'Geral';
-  const currentUnit = p?.unit || 'un';
-  const currentCost = canViewCostPrices && p?.costPrice ? String(p.costPrice) : '';
-  const currentPrice = p?.price ? String(p.price) : '';
-  const currentIva = p ? p.ivaRate : 14;
+  const currentCode = p ? p.code : draft?.code || nextSku;
+  const currentBarcode = p?.barcode || (!p ? draft?.barcode || '' : '');
+  const currentName = p?.name || (!p ? draft?.name || '' : '');
+  const currentCategory = p?.category || (!p ? draft?.category || 'Geral' : 'Geral');
+  const currentUnit = p?.unit || (!p ? draft?.unit || 'un' : 'un');
+  const currentCost = canViewCostPrices && p?.costPrice ? String(p.costPrice) : !p && canViewCostPrices ? draft?.costPrice || '' : '';
+  const currentPrice = p?.price ? String(p.price) : !p ? draft?.price || '' : '';
+  const currentIva = p ? p.ivaRate : draft?.ivaRate ?? 14;
   const currentExemption = p?.exemptionReason || DEFAULT_IVA_EXEMPTION_REASONS[0];
   const currentActive = p ? p.active !== false : true;
-  const currentTrackStock = p?.trackStock || false;
-  const currentStockQty = p?.stockQty ? String(p.stockQty) : '0';
+  const currentTrackStock = p?.trackStock ?? (!p ? Boolean(draft?.trackStock) : false);
+  const currentStockQty = p?.stockQty ? String(p.stockQty) : !p ? draft?.stockQty || '0' : '0';
   const currentMinStock = p?.minStockQty ? String(p.minStockQty) : '5';
 
   // Pré-cálculo da margem de lucro (apenas se autorizado)
@@ -2538,14 +2513,24 @@ function renderMobileProductModal(
               </div>
               <div>
                 <label class="font-medium text-slate-300 block mb-1">Código de Barras (EAN / Leitor)</label>
-                <div class="relative">
+                <div class="flex items-center gap-1.5">
                   <input
                     type="text"
                     name="barcode"
                     value="${escapeHtml(currentBarcode)}"
                     placeholder="Ex.: 5601234567890"
-                    class="w-full h-11 px-3 rounded-xl bg-slate-950 border border-slate-700 font-mono text-white focus:outline-none focus:border-blue-500"
+                    class="w-full min-w-0 h-11 px-3 rounded-xl bg-slate-950 border border-slate-700 font-mono text-white focus:outline-none focus:border-blue-500"
                   />
+                  <button
+                    type="button"
+                    data-action="mobile-open-camera-scanner"
+                    data-value="PRODUCT_BARCODE"
+                    aria-label="Ler código de barras com a câmara"
+                    title="Ler código de barras com a câmara"
+                    class="h-11 w-11 rounded-xl bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white flex items-center justify-center shrink-0 active:scale-95 transition-colors"
+                  >
+                    ${ICONS.camera}
+                  </button>
                 </div>
               </div>
             </div>
@@ -3217,6 +3202,75 @@ function renderMobileCustomerPickerModal(props: MobileOperationalProps): string 
               </div>`
             : ''
         }
+      </div>
+    </div>
+  `;
+}
+
+function renderMobileCameraScannerModal(props: MobileOperationalProps): string {
+  return `
+    <div class="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+      <div class="bg-slate-900 border border-slate-800 w-full max-w-md rounded-t-3xl sm:rounded-2xl p-4 flex flex-col gap-3 shadow-2xl">
+        <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <div class="h-8 w-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center">
+              ${ICONS.camera}
+            </div>
+            <div>
+              <h3 class="text-sm font-bold text-white leading-tight">Leitor por Câmara</h3>
+              <p class="text-[11px] text-slate-400">Aponte para o código de barras ou QR</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-action="mobile-close-camera-scanner"
+            aria-label="Fechar câmara"
+            class="h-10 w-10 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center"
+          >
+            ${ICONS.close}
+          </button>
+        </div>
+
+        <div class="relative rounded-xl overflow-hidden bg-black border border-slate-700 aspect-[4/3]">
+          <video
+            id="mobile-camera-scanner-video"
+            autoplay
+            playsinline
+            muted
+            class="w-full h-full object-cover"
+          ></video>
+          <div class="pointer-events-none absolute inset-x-8 top-1/2 -translate-y-1/2 h-24 rounded-xl border-2 border-sky-400/75 shadow-[0_0_0_9999px_rgba(2,6,23,0.38)] flex items-center">
+            <div class="w-full h-[2px] bg-red-500/80"></div>
+          </div>
+        </div>
+
+        ${
+          props.mobileCameraScannerError
+            ? `<div class="p-2.5 rounded-xl bg-amber-950/60 border border-amber-700/70 text-xs text-amber-200 leading-relaxed">
+                ${escapeHtml(props.mobileCameraScannerError)}
+              </div>`
+            : props.mobileCameraBarcodeSupported === false
+              ? `<div class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 leading-relaxed">
+                  Leitura automática indisponível neste navegador — introduza o código abaixo.
+                </div>`
+              : `<p class="text-[11px] text-center text-slate-400">
+                  A procurar código automaticamente…
+                </p>`
+        }
+
+        <form id="mobile-camera-manual-code-form" class="flex items-center gap-2 pt-1">
+          <input
+            type="text"
+            name="scannedCode"
+            autocomplete="off"
+            placeholder="Ou digite o código de barras / SKU..."
+            class="flex-1 min-w-0 h-11 px-3 rounded-xl bg-slate-950 border border-slate-700 font-mono text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+          />
+          <button
+            type="submit"
+            class="h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shrink-0"
+          >Usar</button>
+        </form>
       </div>
     </div>
   `;

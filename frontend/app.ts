@@ -670,7 +670,7 @@ export class SilaBillingApp {
     number: string;
     creditAmount: number;
   } | null = null;
-  private mobilePane: 'CATALOG' | 'CART' | 'PREVIEW' = 'CATALOG';
+  private mobilePane: 'CATALOG' | 'CART' | 'PREVIEW' = 'CART';
   private previewFormat: DocumentFormat = 'POS';
   private previewDraftTimestampIso: string | null = null;
   private lastEmitted: InvoiceRecord | null = null;
@@ -1119,6 +1119,11 @@ export class SilaBillingApp {
   private scannerNotice: string | null = null;
   private scannerNoticeIsError = false;
   private scannerNoticeTimer: number | null = null;
+  private mobileCameraScannerOpen = false;
+  private mobileCameraScannerTarget: 'SALE' | 'PRODUCTS' | 'PRODUCT_BARCODE' = 'SALE';
+  private mobileCameraScannerError: string | null = null;
+  private mobileCameraStream: MediaStream | null = null;
+  private mobileCameraScanTimer: number | null = null;
 
   // Cache de QR Codes para renderização fluida sem flicker
   private qrCache = new Map<string, string>();
@@ -2168,6 +2173,7 @@ export class SilaBillingApp {
     this.showFinancialIntelligenceModal = false;
     this.showContextualHelpModal = false;
     stopVoiceGuidance();
+    this.stopMobileCameraScanner();
     this.isSpeakingVoice = false;
     this.voiceGuidanceError = null;
     this.render();
@@ -5043,10 +5049,248 @@ export class SilaBillingApp {
     this.scannerNoticeTimer = window.setTimeout(() => {
       this.scannerNotice = null;
       this.scannerNoticeTimer = null;
-      if (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4') {
+      if (
+        this.activeModule === 'NEW_POS' ||
+        this.activeModule === 'NEW_A4' ||
+        (!this.forceDesktopView && this.mobileTab === 'SALE')
+      ) {
         this.render();
       }
     }, isError ? 6500 : 4200);
+  }
+
+  private stopMobileCameraScanner(): void {
+    if (this.mobileCameraScanTimer !== null) {
+      window.clearInterval(this.mobileCameraScanTimer);
+      this.mobileCameraScanTimer = null;
+    }
+    if (this.mobileCameraStream) {
+      try {
+        this.mobileCameraStream.getTracks().forEach((track) => track.stop());
+      } catch {
+        // Ignore stream track stop errors
+      }
+      this.mobileCameraStream = null;
+    }
+    this.mobileCameraScannerOpen = false;
+    this.mobileCameraScannerError = null;
+  }
+
+  private async openMobileCameraScanner(
+    target: 'SALE' | 'PRODUCTS' | 'PRODUCT_BARCODE'
+  ): Promise<void> {
+    if (target === 'PRODUCT_BARCODE') {
+      const quickForm = document.getElementById(
+        'mobile-quick-product-form'
+      ) as HTMLFormElement | null;
+      if (quickForm) {
+        const fd = new FormData(quickForm);
+        const parsedIva = parseInt(String(fd.get('ivaRate') ?? '14'), 10);
+        this.quickProductDraft = {
+          code: String(fd.get('code') || '').trim(),
+          barcode: String(fd.get('barcode') || '').trim(),
+          name: String(fd.get('name') || '').trim(),
+          category: String(fd.get('category') || 'Geral').trim(),
+          costPrice: String(fd.get('costPrice') || '').trim(),
+          price: String(fd.get('price') || '').trim(),
+          unit: String(fd.get('unit') || 'un').trim() || 'un',
+          ivaRate: (parsedIva === 0 ? 0 : 14) as TaxRate,
+          trackStock: fd.get('trackStock') === 'on' || fd.get('trackStock') === 'true',
+          stockQty: String(fd.get('stockQty') || '').trim(),
+        };
+      }
+    }
+
+    this.stopMobileCameraScanner();
+    this.mobileCameraScannerTarget = target;
+    this.mobileCameraScannerOpen = true;
+    this.mobileCameraScannerError = null;
+    this.render();
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      this.mobileCameraScannerError =
+        'Acesso à câmara indisponível neste dispositivo ou ligação. Introduza o código manualmente abaixo.';
+      this.render();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      if (!this.mobileCameraScannerOpen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.mobileCameraStream = stream;
+      const videoEl = document.getElementById(
+        'mobile-camera-scanner-video'
+      ) as HTMLVideoElement | null;
+      if (videoEl) {
+        videoEl.srcObject = stream;
+        await videoEl.play().catch(() => undefined);
+      }
+
+      const BarcodeDetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+            detect: (
+              source: HTMLVideoElement
+            ) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }
+      ).BarcodeDetector;
+
+      if (typeof BarcodeDetectorCtor === 'function') {
+        const detector = new BarcodeDetectorCtor({
+          formats: [
+            'ean_13',
+            'ean_8',
+            'upc_a',
+            'upc_e',
+            'code_128',
+            'code_39',
+            'itf',
+            'qr_code',
+          ],
+        });
+        let busy = false;
+        this.mobileCameraScanTimer = window.setInterval(() => {
+          if (!this.mobileCameraScannerOpen || busy) return;
+          const vEl = document.getElementById(
+            'mobile-camera-scanner-video'
+          ) as HTMLVideoElement | null;
+          if (!vEl || vEl.readyState < 2) return;
+          busy = true;
+          void detector
+            .detect(vEl)
+            .then((codes) => {
+              const hit = codes.find((c) => c.rawValue && c.rawValue.trim());
+              if (hit?.rawValue && this.mobileCameraScannerOpen) {
+                this.handleMobileScannedCode(hit.rawValue.trim());
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              busy = false;
+            });
+        }, 200);
+      }
+    } catch {
+      if (!this.mobileCameraScannerOpen) return;
+      this.mobileCameraScannerError =
+        'Permissão da câmara recusada ou indisponível. Autorize a câmara ou introduza o código abaixo.';
+      this.render();
+    }
+  }
+
+  private handleMobileScannedCode(rawCode: string): void {
+    const code = String(rawCode || '').trim().slice(0, 48);
+    if (!code) return;
+    const target = this.mobileCameraScannerTarget;
+    this.stopMobileCameraScanner();
+
+    if (target === 'PRODUCT_BARCODE') {
+      if (this.editingMobileProduct) {
+        this.editingMobileProduct = {
+          ...this.editingMobileProduct,
+          barcode: code,
+        };
+      } else {
+        this.quickProductDraft = {
+          ...this.quickProductDraft,
+          barcode: code,
+        };
+      }
+      this.showQuickProductForm = true;
+      this.render();
+      return;
+    }
+
+    const codeLower = code.toLowerCase();
+    const pool =
+      target === 'SALE'
+        ? this.products.filter((p) => p.active !== false)
+        : this.products;
+    const matched =
+      pool.find((p) => (p.barcode || '').trim().toLowerCase() === codeLower) ||
+      pool.find((p) => p.code.trim().toLowerCase() === codeLower);
+
+    if (target === 'SALE') {
+      if (matched) {
+        this.addProductToCart(matched);
+        this.mobileProductSearchInput = '';
+        this.showScannerFeedback(
+          `Adicionado pela câmara: ${matched.name}`,
+          false
+        );
+        this.render();
+        return;
+      }
+      if (this.canManageCatalog()) {
+        this.editingMobileProduct = null;
+        this.quickProductError = null;
+        this.quickProductDraft = {
+          code: `ART${String(this.products.length + 1).padStart(4, '0')}`,
+          barcode: code,
+          name: '',
+          category: 'Geral',
+          costPrice: '',
+          price: '',
+          unit: 'un',
+          ivaRate: 14,
+          trackStock: false,
+          stockQty: '',
+        };
+        this.showQuickProductForm = true;
+        this.showScannerFeedback(
+          `Código "${code}" novo — conclua o cadastro rápido abaixo.`,
+          false
+        );
+        this.render();
+        return;
+      }
+      this.mobileProductSearchInput = code;
+      this.showScannerFeedback(
+        `Código "${code}" não encontrado no catálogo.`,
+        true
+      );
+      this.render();
+      return;
+    }
+
+    // target === 'PRODUCTS'
+    if (matched) {
+      this.mobileProductSearchInput = code;
+      this.render();
+      return;
+    }
+    if (this.canManageCatalog()) {
+      this.editingMobileProduct = null;
+      this.quickProductError = null;
+      this.quickProductDraft = {
+        code: `ART${String(this.products.length + 1).padStart(4, '0')}`,
+        barcode: code,
+        name: '',
+        category: 'Geral',
+        costPrice: '',
+        price: '',
+        unit: 'un',
+        ivaRate: 14,
+        trackStock: false,
+        stockQty: '',
+      };
+      this.showQuickProductForm = true;
+      this.render();
+      return;
+    }
+    this.mobileProductSearchInput = code;
+    this.render();
   }
 
   private clearEditingProductPhotoDraft(): void {
@@ -6636,7 +6880,39 @@ export class SilaBillingApp {
         if (!this.canManageCatalog()) return;
         if (this.blockActionForExpiredTrial()) return;
         this.editingMobileProduct = null;
+        this.quickProductError = null;
+        const searchRaw = this.mobileProductSearchInput.trim();
+        const looksLikeEanBarcode = /^\d{6,}$/.test(searchRaw);
+        const looksLikeShortSku = !looksLikeEanBarcode && /^\d{3,5}$/.test(searchRaw);
+        this.quickProductDraft = {
+          code: looksLikeShortSku
+            ? searchRaw.slice(0, 32)
+            : `ART${String(this.products.length + 1).padStart(4, '0')}`,
+          barcode: looksLikeEanBarcode ? searchRaw.slice(0, 48) : '',
+          name:
+            !looksLikeEanBarcode && !looksLikeShortSku && searchRaw
+              ? searchRaw.slice(0, 160)
+              : '',
+          category: 'Geral',
+          costPrice: '',
+          price: '',
+          unit: 'un',
+          ivaRate: 14,
+          trackStock: false,
+          stockQty: '',
+        };
         this.showQuickProductForm = true;
+        this.render();
+        break;
+      }
+      case 'mobile-open-camera-scanner': {
+        const scannerTarget =
+          value === 'PRODUCTS' || value === 'PRODUCT_BARCODE' ? value : 'SALE';
+        void this.openMobileCameraScanner(scannerTarget);
+        break;
+      }
+      case 'mobile-close-camera-scanner': {
+        this.stopMobileCameraScanner();
         this.render();
         break;
       }
@@ -6985,6 +7261,7 @@ export class SilaBillingApp {
         break;
       }
       case 'mobile-close-modals': {
+        this.stopMobileCameraScanner();
         this.showQuickProductForm = false;
         this.editingMobileProduct = null;
         this.showQuickCustomerForm = false;
@@ -11297,10 +11574,6 @@ export class SilaBillingApp {
   private focusActiveModuleSearch(): void {
     let targetInputId = '';
     if (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4') {
-      if (this.mobilePane !== 'CATALOG' && window.innerWidth < 1024) {
-        this.mobilePane = 'CATALOG';
-        this.render();
-      }
       targetInputId = 'pos-search-input';
     } else if (this.activeModule === 'CASH') {
       targetInputId = 'cash-ledger-search-input';
@@ -11502,6 +11775,7 @@ export class SilaBillingApp {
       this.showRbacMobileModal ||
       this.showMobileQuickCompanyModal ||
       this.showMobileCustomerPicker ||
+      this.mobileCameraScannerOpen ||
       Boolean(this.editingMobileProduct) ||
       Boolean(this.growthModalReason) ||
       Boolean(this.cancellingInvoiceId) ||
@@ -11573,6 +11847,11 @@ export class SilaBillingApp {
       }
       if (this.showRbacMobileModal) {
         this.showRbacMobileModal = false;
+        this.render();
+        return;
+      }
+      if (this.mobileCameraScannerOpen) {
+        this.stopMobileCameraScanner();
         this.render();
         return;
       }
@@ -13457,6 +13736,14 @@ export class SilaBillingApp {
             document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
           )?.focus();
         }
+      }
+      return;
+    }
+
+    if (form.id === 'mobile-camera-manual-code-form') {
+      const code = String(fd.get('scannedCode') || '').trim();
+      if (code) {
+        this.handleMobileScannedCode(code);
       }
       return;
     }
@@ -18219,7 +18506,12 @@ export class SilaBillingApp {
                   mobileCustomerModalMode: this.mobileCustomerModalMode,
                   canEditExistingCustomers: this.canEditExistingCustomers(),
                   quickCustomerDraft: this.quickCustomerDraft,
+                  quickProductDraft: this.quickProductDraft,
                   quickProductError: this.quickProductError,
+                  mobileCameraScannerOpen: this.mobileCameraScannerOpen,
+                  mobileCameraScannerError: this.mobileCameraScannerError,
+                  mobileCameraBarcodeSupported:
+                    typeof window !== 'undefined' && 'BarcodeDetector' in window,
                   quickCustomerError: this.quickCustomerError,
                   confirmedNifWarnings: this.customerNifWarningConfirmed,
                   operator: this.operator,

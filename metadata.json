@@ -1,6 +1,6 @@
 {
   "name": "SILA-Billing",
   "description": "Plataforma comercial multiempresa de faturação POS térmico e A4 offline-first para Angola.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
