@@ -18348,12 +18348,17 @@ export class SilaBillingApp {
             <button
               type="button"
               data-action="open-operator-switch-modal"
-              title="Trocar operador ativo / identificar caixa"
+              title="Operador: ${escapeHtml(this.operator)}${unlockedRoleLabel ? ` (${escapeHtml(unlockedRoleLabel)})` : ''} — Trocar operador ativo"
               class="min-h-[38px] px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               ${ICONS.user}
               <span class="font-mono tabular-nums">${escapeHtml(this.operator)}</span>
-              <span class="text-slate-400 hidden sm:inline text-[11px]">(${escapeHtml(unlockedRoleLabel)})</span>
+              ${
+                unlockedRoleLabel &&
+                this.operator.trim().toLowerCase() !== unlockedRoleLabel.trim().toLowerCase()
+                  ? `<span class="text-slate-400 hidden sm:inline text-[11px]">(${escapeHtml(unlockedRoleLabel)})</span>`
+                  : ''
+              }
             </button>
 
             <div data-header-utilities-zone class="relative">
@@ -18500,11 +18505,11 @@ export class SilaBillingApp {
             <button
               type="button"
               data-action="lock-terminal-now"
+              aria-label="Bloquear terminal"
               title="Bloquear terminal e exigir PIN do próximo operador"
-              class="min-h-[38px] px-2.5 rounded-md bg-slate-800 hover:bg-red-900/70 text-xs text-slate-200 hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              class="min-h-[38px] w-9.5 px-2 rounded-md bg-slate-800 hover:bg-red-900/70 text-xs text-slate-200 hover:text-white flex items-center justify-center transition-colors shrink-0"
             >
               ${ICONS.lock}
-              <span class="hidden sm:inline">Bloquear</span>
             </button>
           </div>
         </header>
@@ -19072,16 +19077,16 @@ export class SilaBillingApp {
               <button
                 type="button"
                 data-action="toggle-pos-actions-menu"
+                aria-label="Configurações da venda"
                 aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
-                title="Configurações da venda, pré-visualização, vendas em espera e trocas"
-                class="h-9 px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                title="Configurações da venda, vendas em espera e trocas"
+                class="h-9 px-2.5 flex items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
                   this.showPosActionsMenu || this.showOptionsDrawer
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                 }"
               >
                 ${ICONS.settings}
-                <span>Configurações</span>
                 ${
                   this.suspendedSales.length > 0
                     ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
