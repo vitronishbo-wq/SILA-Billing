@@ -18348,17 +18348,11 @@ export class SilaBillingApp {
             <button
               type="button"
               data-action="open-operator-switch-modal"
-              title="Operador: ${escapeHtml(this.operator)}${unlockedRoleLabel ? ` (${escapeHtml(unlockedRoleLabel)})` : ''} — Trocar operador ativo"
+              title="Operador: ${escapeHtml(this.operator)}${unlockedRoleLabel && !this.operator.toLowerCase().includes(unlockedRoleLabel.toLowerCase()) ? ` (${escapeHtml(unlockedRoleLabel)})` : ''} — Trocar operador ativo"
               class="min-h-[38px] px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               ${ICONS.user}
               <span class="font-mono tabular-nums">${escapeHtml(this.operator)}</span>
-              ${
-                unlockedRoleLabel &&
-                this.operator.trim().toLowerCase() !== unlockedRoleLabel.trim().toLowerCase()
-                  ? `<span class="text-slate-400 hidden sm:inline text-[11px]">(${escapeHtml(unlockedRoleLabel)})</span>`
-                  : ''
-              }
             </button>
 
             <div data-header-utilities-zone class="relative">
@@ -19063,10 +19057,10 @@ export class SilaBillingApp {
               type="button"
               data-action="toggle-pos-preview"
               title="${this.posPreviewExpanded ? 'Recolher pré-visualização do documento' : 'Pré-visualizar documento antes ou após emissão'}"
-              class="hidden lg:inline-flex h-9 px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+              class="hidden lg:inline-flex h-9 px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shadow-xs ${
                 this.posPreviewExpanded
-                  ? 'bg-blue-600 text-white border-blue-600'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  ? 'bg-blue-700 text-white border-blue-800 ring-2 ring-blue-600/25'
+                  : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
               }"
             >
               ${ICONS.fileA4}
@@ -19821,10 +19815,10 @@ export class SilaBillingApp {
                           data-action="toggle-quick-customer"
                           ${isSuspended ? 'disabled' : ''}
                           title="Cadastro rápido de cliente sem sair da fatura"
-                          class="min-h-[38px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                          class="min-h-[38px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 shadow-xs disabled:opacity-40 ${
                             this.showQuickCustomerForm
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                              ? 'bg-blue-700 text-white border-blue-800 ring-2 ring-blue-600/25'
+                              : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
                           }"
                         >
                           ${ICONS.userPlus}
