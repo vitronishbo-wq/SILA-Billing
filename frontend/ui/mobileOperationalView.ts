@@ -612,7 +612,7 @@ function renderMobileProducts(props: MobileOperationalProps): string {
 
   const filtered = query
     ? searchProductsSmart(products, query).matches
-    : [];
+    : products;
 
   return `
     <div class="p-3.5 flex flex-col gap-3 max-w-lg mx-auto">
@@ -707,7 +707,7 @@ function renderMobileProducts(props: MobileOperationalProps): string {
         </button>
       </div>
 
-      <!-- Resultados da Pesquisa (Lista oculta por defeito no mobile para reduzir ruído visual) -->
+      <!-- Lista de Artigos (visível intencionalmente no módulo Produtos) -->
       <div class="flex flex-col gap-2.5">
         ${
           filtered.length === 0
@@ -718,7 +718,7 @@ function renderMobileProducts(props: MobileOperationalProps): string {
                       ? 'Ainda não tem artigos cadastrados. Toque em «+ Novo» ou «Importar» acima para começar.'
                       : query
                         ? `Nenhum artigo encontrado para «${escapeHtml(mobileProductSearchInput)}».`
-                        : `Catálogo com ${products.length} artigo(s) pronto. Procure pelas iniciais do nome, código ou use a câmara.`
+                        : 'Nenhum artigo disponível no catálogo.'
                   }
                 </p>
                 ${
@@ -961,12 +961,15 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
       nif: '999999999',
     };
 
-  // Filtragem de produtos para pesquisa no telemóvel (lista oculta até pesquisar ou ler código)
+  // Filtragem inteligente para pesquisa no telemóvel (omissão de acentuação, prefixos e códigos)
   const query = (mobileProductSearchInput || '').trim();
   const activeCatalogProducts = products.filter((p) => p.active !== false);
-  const searchResults = query
-    ? searchProductsSmart(activeCatalogProducts, query).matches.slice(0, 12)
-    : [];
+  const searchOutcome = query
+    ? searchProductsSmart(activeCatalogProducts, query)
+    : { matches: [], suggestions: [], exactCodeMatch: null };
+  const searchResults = searchOutcome.matches.slice(0, 12);
+  const searchSuggestions =
+    searchResults.length === 0 ? searchOutcome.suggestions : [];
 
   return `
     <div class="p-3.5 flex flex-col gap-3.5 max-w-lg mx-auto">
@@ -1138,7 +1141,35 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
             <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-800/80 shadow-lg max-h-60 overflow-y-auto">
               ${
                 searchResults.length === 0
-                  ? `<div class="p-4 text-center text-xs text-slate-300 space-y-2">
+                  ? searchSuggestions.length > 0
+                    ? `<div class="px-3 py-2 text-[11px] text-slate-400 bg-slate-950/60">
+                        Sugestões próximas para «${escapeHtml(query)}»:
+                      </div>
+                      ${searchSuggestions
+                        .map(
+                          (p) => `
+                        <div class="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-800/50">
+                          <div class="min-w-0 flex-1">
+                            <p class="text-xs font-semibold text-white truncate">${escapeHtml(p.name)}</p>
+                            <p class="text-[11px] text-slate-300 font-mono tabular-nums">
+                              ${formatKzNumber(p.price)} Kz / ${escapeHtml(p.unit)}
+                              ${!isSimple && p.trackStock ? ` · Stock: ${p.stockQty || 0}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            data-action="mobile-add-product"
+                            data-product-id="${escapeHtml(p.id)}"
+                            class="min-h-[44px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 active:scale-95 shrink-0"
+                          >
+                            ${ICONS.plus}
+                            <span>Adicionar</span>
+                          </button>
+                        </div>
+                      `
+                        )
+                        .join('')}`
+                    : `<div class="p-4 text-center text-xs text-slate-300 space-y-2">
                       <p>Nenhum artigo encontrado para «${escapeHtml(query)}».</p>
                       ${
                         props.canManageProducts
