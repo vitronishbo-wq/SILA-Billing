@@ -115,6 +115,7 @@ export interface MobileOperationalProps {
   } | null;
   mobileSearchQuery: string;
   mobileProductSearchInput: string;
+  mobileSaleSearchInput?: string;
   lastEmittedInvoice: InvoiceRecord | null;
   showQuickProductModal: boolean;
   showQuickCustomerModal: boolean;
@@ -946,11 +947,12 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
     products,
     customers,
     selectedCustomerId,
-    mobileProductSearchInput,
+    mobileSaleSearchInput,
   } = props;
   const experienceMode = props.experienceMode ?? 'PRO';
   const isSimple = experienceMode === 'SIMPLE';
   const directCustId = getDirectCustomerIdForCompany(props.activeCompany.id);
+  const saleSearchValue = mobileSaleSearchInput ?? '';
 
   const totals = calculateInvoiceTotals(cart, 0);
   const activeCustomer =
@@ -961,8 +963,8 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
       nif: '999999999',
     };
 
-  // Filtragem inteligente para pesquisa no telemóvel (omissão de acentuação, prefixos e códigos)
-  const query = (mobileProductSearchInput || '').trim();
+  // Filtragem inteligente para pesquisa na venda mobile (omissão de acentuação, prefixos e códigos)
+  const query = saleSearchValue.trim();
   const activeCatalogProducts = products.filter((p) => p.active !== false);
   const searchOutcome = query
     ? searchProductsSmart(activeCatalogProducts, query)
@@ -1084,10 +1086,10 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
         }
       </section>
 
-      <!-- Barra de Pesquisa de Artigos -->
+      <!-- Barra de Pesquisa Contextual de Artigos (sem catálogo aberto por omissão) -->
       <section class="flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Catálogo de produtos</span>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Pesquisar artigo</span>
           ${
             props.canManageProducts
               ? `<button
@@ -1105,17 +1107,17 @@ function renderMobileCartStep(props: MobileOperationalProps): string {
           <div class="relative flex-1 min-w-0">
             <input
               type="text"
-              id="mobile-product-search-input"
-              value="${escapeHtml(mobileProductSearchInput)}"
-              placeholder="Nome inicial ou código..."
+              id="mobile-sale-search-input"
+              value="${escapeHtml(saleSearchValue)}"
+              placeholder="Nome inicial, sem acentos ou código..."
               class="w-full h-11 pl-10 pr-11 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500 transition-colors"
             />
             <span class="absolute left-3 top-3 text-slate-400 pointer-events-none">${ICONS.search}</span>
             ${
-              mobileProductSearchInput
+              saleSearchValue
                 ? `<button
                     type="button"
-                    data-action="mobile-clear-product-search"
+                    data-action="mobile-clear-sale-search"
                     aria-label="Limpar pesquisa"
                     class="h-10 w-10 absolute right-0.5 top-0.5 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
                   >${ICONS.close}</button>`

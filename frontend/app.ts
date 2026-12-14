@@ -588,6 +588,7 @@ export class SilaBillingApp {
   private mobileTab: MobileTab = 'HOME';
   private mobileCheckoutStep: MobileCheckoutStep = 'CART';
   private mobileProductSearchInput = '';
+  private mobileSaleSearchInput = '';
   private mobileDocsSearchQuery = '';
   private showMobileCustomerPicker = false;
   private showMobileQuickCompanyModal = false;
@@ -670,7 +671,7 @@ export class SilaBillingApp {
     number: string;
     creditAmount: number;
   } | null = null;
-  private mobilePane: 'CATALOG' | 'CART' | 'PREVIEW' = 'CART';
+  private mobilePane: 'CART' | 'PREVIEW' = 'CART';
   private previewFormat: DocumentFormat = 'POS';
   private previewDraftTimestampIso: string | null = null;
   private lastEmitted: InvoiceRecord | null = null;
@@ -1635,6 +1636,10 @@ export class SilaBillingApp {
     this.notes = data.settings.defaultNotes || 'Venda directa a retalho.';
     this.selectedHistoryId = data.invoices[0]?.id || '';
     this.lastEmitted = null;
+    this.posSearch = '';
+    this.mobileProductSearchInput = '';
+    this.mobileSaleSearchInput = '';
+    this.mobilePane = 'CART';
     this.posPreviewExpanded = false;
     this.posPreviewAutoOpenedOnEmit = false;
     this.pendingAutoPreviewEmitMode = null;
@@ -5224,7 +5229,7 @@ export class SilaBillingApp {
     if (target === 'SALE') {
       if (matched) {
         this.addProductToCart(matched);
-        this.mobileProductSearchInput = '';
+        this.mobileSaleSearchInput = '';
         this.showScannerFeedback(
           `Adicionado pela câmara: ${matched.name}`,
           false
@@ -5255,7 +5260,7 @@ export class SilaBillingApp {
         this.render();
         return;
       }
-      this.mobileProductSearchInput = code;
+      this.mobileSaleSearchInput = '';
       this.showScannerFeedback(
         `Código "${code}" não encontrado no catálogo.`,
         true
@@ -5599,6 +5604,10 @@ export class SilaBillingApp {
   }
 
   private getPosProductSearchResult(): SmartProductSearchResult {
+    const query = this.posSearch.trim();
+    if (!query) {
+      return { matches: [], suggestions: [], exactCodeMatch: null };
+    }
     const baseProducts = this.products.filter((p) => {
       if (!p.active) return false;
       if (this.posCategoryFilter !== 'ALL' && (p.category || 'Geral') !== this.posCategoryFilter) {
@@ -5608,7 +5617,7 @@ export class SilaBillingApp {
       if (this.posStockOnlyFilter && p.trackStock && (Number(p.stockQty) || 0) <= 0) return false;
       return true;
     });
-    return searchProductsSmart(baseProducts, this.posSearch);
+    return searchProductsSmart(baseProducts, query);
   }
 
   private getFilteredPosProducts(): Product[] {
@@ -6859,6 +6868,9 @@ export class SilaBillingApp {
         const tab = target.dataset.tab as MobileTab;
         if (tab) {
           this.mobileTab = tab;
+          if (tab === 'SALE') {
+            this.mobileSaleSearchInput = '';
+          }
           this.render();
         }
         break;
@@ -6867,6 +6879,7 @@ export class SilaBillingApp {
         if (!this.hasPerm('pos_sell')) return;
         this.mobileTab = 'SALE';
         this.mobileCheckoutStep = 'CART';
+        this.mobileSaleSearchInput = '';
         this.render();
         break;
       }
@@ -6881,7 +6894,11 @@ export class SilaBillingApp {
         if (this.blockActionForExpiredTrial()) return;
         this.editingMobileProduct = null;
         this.quickProductError = null;
-        const searchRaw = this.mobileProductSearchInput.trim();
+        const searchRaw = (
+          this.mobileTab === 'SALE'
+            ? this.mobileSaleSearchInput
+            : this.mobileProductSearchInput
+        ).trim();
         const looksLikeEanBarcode = /^\d{6,}$/.test(searchRaw);
         const looksLikeShortSku = !looksLikeEanBarcode && /^\d{3,5}$/.test(searchRaw);
         this.quickProductDraft = {
@@ -7067,6 +7084,7 @@ export class SilaBillingApp {
       }
       case 'mobile-tab-sale': {
         this.mobileTab = 'SALE';
+        this.mobileSaleSearchInput = '';
         this.render();
         break;
       }
@@ -7111,6 +7129,7 @@ export class SilaBillingApp {
           this.selectedCustomerId = custId;
           this.mobileTab = 'SALE';
           this.mobileCheckoutStep = 'CART';
+          this.mobileSaleSearchInput = '';
           this.render();
         }
         break;
@@ -7121,7 +7140,7 @@ export class SilaBillingApp {
         const prod = this.products.find((p) => p.id === prodId);
         if (prod) {
           this.addProductToCart(prod);
-          this.mobileProductSearchInput = '';
+          this.mobileSaleSearchInput = '';
           this.render();
         }
         break;
@@ -7129,6 +7148,11 @@ export class SilaBillingApp {
       case 'mobile-clear-product-search': {
         this.mobileProductSearchInput = '';
         this.render();
+        break;
+      }
+      case 'mobile-clear-sale-search': {
+        this.mobileSaleSearchInput = '';
+        this.renderPreservingFocus('mobile-sale-search-input', 0);
         break;
       }
       case 'mobile-qty-decrement': {
@@ -7252,6 +7276,7 @@ export class SilaBillingApp {
         this.refreshCartOperationId();
         this.mobileCheckoutStep = 'CART';
         this.mobileTab = 'SALE';
+        this.mobileSaleSearchInput = '';
         this.render();
         break;
       }
@@ -7311,11 +7336,16 @@ export class SilaBillingApp {
       }
       case 'mobile-switch-to-desktop': {
         this.forceDesktopView = true;
+        this.posSearch = '';
+        this.mobilePane = 'CART';
         this.render();
         break;
       }
       case 'mobile-switch-to-mobile': {
         this.forceDesktopView = false;
+        if (this.mobileTab === 'SALE') {
+          this.mobileSaleSearchInput = '';
+        }
         this.render();
         break;
       }
@@ -7910,8 +7940,11 @@ export class SilaBillingApp {
         this.showHeaderUtilitiesMenu = false;
         this.showPosActionsMenu = false;
         this.showPosCashMenu = false;
-        if (mod === 'NEW_POS') this.previewFormat = 'POS';
-        if (mod === 'NEW_A4') this.previewFormat = 'A4';
+        if (mod === 'NEW_POS' || mod === 'NEW_A4') {
+          this.previewFormat = mod === 'NEW_A4' ? 'A4' : 'POS';
+          this.posSearch = '';
+          this.mobilePane = 'CART';
+        }
         if (mod === 'CASH') {
           const openSess = this.getActiveOpenCashSession();
           if (openSess && !this.selectedCashSessionId) {
@@ -7935,7 +7968,7 @@ export class SilaBillingApp {
         break;
       }
       case 'mobile-pane': {
-        this.mobilePane = value as 'CATALOG' | 'CART' | 'PREVIEW';
+        this.mobilePane = value === 'PREVIEW' ? 'PREVIEW' : 'CART';
         this.render();
         break;
       }
@@ -7953,9 +7986,6 @@ export class SilaBillingApp {
         if (!this.canManageCatalog()) return;
         if (!this.showQuickProductForm && this.blockActionForExpiredTrial()) return;
         this.showQuickProductForm = !this.showQuickProductForm;
-        if (this.showQuickProductForm) {
-          this.mobilePane = 'CATALOG';
-        }
         this.quickProductError = null;
         if (this.showQuickProductForm) {
           const maxNumericCode = this.products.reduce((max, p) => {
@@ -8077,6 +8107,8 @@ export class SilaBillingApp {
         const prod = this.products.find((p) => p.id === id);
         if (!prod) return;
         this.addProductToCart(prod);
+        this.posSearch = '';
+        this.mobilePane = 'CART';
         this.render();
         break;
       }
@@ -8087,6 +8119,7 @@ export class SilaBillingApp {
         if (!prod) return;
         this.addProductToCart(prod);
         this.posSearch = '';
+        this.mobilePane = 'CART';
         this.renderPreservingFocus('pos-search-input', 0);
         break;
       }
@@ -11278,6 +11311,9 @@ export class SilaBillingApp {
               : this.getFirstAllowedModule();
         this.activeModule = targetMod;
         this.previewFormat = targetMod === 'NEW_A4' ? 'A4' : 'POS';
+        this.posSearch = '';
+        this.mobileSaleSearchInput = '';
+        this.mobilePane = 'CART';
         if (window.innerWidth < 768 && this.hasPerm('pos_sell')) {
           this.mobileTab = 'SALE';
           this.mobileCheckoutStep = 'CART';
@@ -12186,6 +12222,13 @@ export class SilaBillingApp {
         inputEl.focus();
         inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
       }
+      return;
+    }
+
+    if (el.id === 'mobile-sale-search-input') {
+      const selStart = el.selectionStart;
+      this.mobileSaleSearchInput = el.value;
+      this.renderPreservingFocus('mobile-sale-search-input', selStart);
       return;
     }
 
@@ -13884,6 +13927,7 @@ export class SilaBillingApp {
       this.products = [newProd, ...this.products];
       if (this.mobileTab === 'SALE') {
         this.addProductToCart(newProd);
+        this.mobileSaleSearchInput = '';
       }
       this.editingMobileProduct = null;
       this.showQuickProductForm = false;
@@ -18494,6 +18538,7 @@ export class SilaBillingApp {
                     : null,
                   mobileSearchQuery: this.mobileDocsSearchQuery,
                   mobileProductSearchInput: this.mobileProductSearchInput,
+                  mobileSaleSearchInput: this.mobileSaleSearchInput,
                   lastEmittedInvoice: this.lastEmitted,
                   showQuickProductModal: this.showQuickProductForm,
                   showQuickCustomerModal: this.showQuickCustomerForm,
@@ -19556,6 +19601,8 @@ export class SilaBillingApp {
       a.localeCompare(b, 'pt')
     );
 
+    const posQuery = this.posSearch.trim();
+    const hasPosSearch = posQuery.length > 0;
     const posSearchResult = this.getPosProductSearchResult();
     const visibleProducts = posSearchResult.matches;
     const posSuggestions = posSearchResult.suggestions;
@@ -19602,7 +19649,7 @@ export class SilaBillingApp {
     const spaciousGrid = isSimple || !showInlinePreview;
 
     return `
-      <div class="flex h-full flex-col overflow-hidden">
+      <div class="relative flex h-full flex-col overflow-hidden">
         ${
           isSimple
             ? ''
@@ -19616,369 +19663,335 @@ export class SilaBillingApp {
                 isSpeakingVoice: this.isSpeakingVoice,
               })
         }
-        <!-- Seletor Mobile -->
-        <div class="flex lg:hidden items-center gap-1 border-b border-slate-200 bg-white px-3 py-1.5 shrink-0">
-          <button
-            type="button"
-            data-action="mobile-pane"
-            data-value="CATALOG"
-            class="flex-1 min-h-[44px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-              this.mobilePane === 'CATALOG' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-            }"
-          >
-            Artigos
-          </button>
-          <button
-            type="button"
-            data-action="mobile-pane"
-            data-value="CART"
-            class="flex-1 min-h-[44px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
-              this.mobilePane === 'CART' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-            }"
-          >
-            Fatura (${this.cart.length})
-          </button>
-          <button
-            type="button"
-            data-action="mobile-pane"
-            data-value="PREVIEW"
-            class="flex-1 min-h-[44px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-              this.mobilePane === 'PREVIEW' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-            }"
-          >
-            ${isA4 ? 'Fatura A4' : 'Talão POS'}
-          </button>
-        </div>
+        ${
+          !isSimple
+            ? `<!-- Seletor Tablet (apenas Fatura / Pré-visualização, sem aba de catálogo) -->
+              <div class="flex lg:hidden items-center gap-1 border-b border-slate-200 bg-white px-3 py-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-action="mobile-pane"
+                  data-value="CART"
+                  class="flex-1 min-h-[44px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    this.mobilePane !== 'PREVIEW' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }"
+                >
+                  Fatura (${this.cart.length})
+                </button>
+                <button
+                  type="button"
+                  data-action="mobile-pane"
+                  data-value="PREVIEW"
+                  class="flex-1 min-h-[44px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                    this.mobilePane === 'PREVIEW' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }"
+                >
+                  ${isA4 ? 'Fatura A4' : 'Talão POS'}
+                </button>
+              </div>`
+            : ''
+        }
 
-        <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          <!-- COLUNA 1: Filtros Compactos, Stock & Cadastro Rápido de Artigo -->
-          <section class="${showInlinePreview ? (isA4 ? 'lg:col-span-4' : 'lg:col-span-5') : 'lg:col-span-7'} flex flex-col border-r border-slate-200 bg-transparent overflow-hidden ${
-            this.mobilePane === 'CATALOG' ? 'flex' : 'hidden lg:flex'
-          }">
-            <div class="px-2.5 py-1.5 border-b border-slate-200 bg-white space-y-1.5 shrink-0">
-              ${
-                this.showQuickProductForm && canManageCat
-                  ? `<form
-                      data-form="pos-quick-product-form"
-                      class="border border-slate-200 rounded-lg bg-slate-50 p-2.5 space-y-2"
-                    >
-                      <div class="flex items-center justify-between">
-                        <span class="text-xs font-semibold text-slate-800">Cadastro rápido de artigo</span>
-                        <button
-                          type="button"
-                          data-action="toggle-quick-product"
-                          aria-label="Fechar cadastro rápido de artigo"
-                          class="min-h-[40px] w-10 flex items-center justify-center rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
-                        >${ICONS.close}</button>
-                      </div>
-                      ${
-                        this.quickProductError
-                          ? `<div class="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">${escapeHtml(
-                              this.quickProductError
-                            )}</div>`
-                          : ''
-                      }
-                      <div class="grid grid-cols-6 gap-1.5">
-                        <div class="col-span-2">
+        ${
+          this.showQuickProductForm && canManageCat
+            ? `<div class="px-2.5 py-2 border-b border-slate-200 bg-white shrink-0">
+                <form
+                  data-form="pos-quick-product-form"
+                  class="max-w-3xl border border-slate-200 rounded-lg bg-slate-50 p-2.5 space-y-2"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold text-slate-800">Cadastro rápido de artigo</span>
+                    <button
+                      type="button"
+                      data-action="toggle-quick-product"
+                      aria-label="Fechar cadastro rápido de artigo"
+                      class="min-h-[40px] w-10 flex items-center justify-center rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
+                    >${ICONS.close}</button>
+                  </div>
+                  ${
+                    this.quickProductError
+                      ? `<div class="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">${escapeHtml(
+                          this.quickProductError
+                        )}</div>`
+                      : ''
+                  }
+                  <div class="grid grid-cols-6 gap-1.5">
+                    <div class="col-span-2">
+                      <input
+                        name="code"
+                        type="text"
+                        required
+                        maxlength="32"
+                        value="${escapeHtml(this.quickProductDraft.code)}"
+                        placeholder="Código do artigo *"
+                        class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div class="col-span-2">
+                      <input
+                        name="barcode"
+                        type="text"
+                        maxlength="48"
+                        value="${escapeHtml(this.quickProductDraft.barcode)}"
+                        placeholder="Código de barras (opcional)"
+                        class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div class="col-span-2">
+                      <input
+                        name="category"
+                        type="text"
+                        maxlength="48"
+                        value="${escapeHtml(this.quickProductDraft.category)}"
+                        placeholder="Categoria"
+                        class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div class="col-span-4">
+                      <input
+                        id="quick-product-name-input"
+                        name="name"
+                        type="text"
+                        required
+                        maxlength="160"
+                        value="${escapeHtml(this.quickProductDraft.name)}"
+                        placeholder="Descrição do artigo ou serviço *"
+                        class="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div class="col-span-1">
+                      <input
+                        name="unit"
+                        type="text"
+                        list="pos-quick-units-datalist"
+                        maxlength="12"
+                        value="${escapeHtml(this.quickProductDraft.unit)}"
+                        placeholder="un"
+                        class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                      <datalist id="pos-quick-units-datalist">
+                        ${DEFAULT_PRODUCT_UNITS.map((u) => `<option value="${escapeHtml(u)}"></option>`).join('')}
+                      </datalist>
+                    </div>
+                    <div class="col-span-1">
+                      <select
+                        name="ivaRate"
+                        class="w-full h-9 px-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      >
+                        <option value="14" ${this.quickProductDraft.ivaRate === 14 ? 'selected' : ''}>14%</option>
+                        <option value="0" ${this.quickProductDraft.ivaRate === 0 ? 'selected' : ''}>Isento</option>
+                      </select>
+                    </div>
+                    ${
+                      canSeeCost
+                        ? `<div class="col-span-3">
+                            <input
+                              name="costPrice"
+                              type="text"
+                              inputmode="decimal"
+                              value="${escapeHtml(this.quickProductDraft.costPrice)}"
+                              placeholder="Aquisição Kz (opc.)"
+                              class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                            />
+                          </div>`
+                        : ''
+                    }
+                    <div class="${canSeeCost ? 'col-span-3' : 'col-span-6'}">
+                      <input
+                        name="price"
+                        type="text"
+                        inputmode="decimal"
+                        required
+                        value="${escapeHtml(this.quickProductDraft.price)}"
+                        placeholder="Preço Venda (Kz) *"
+                        class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div class="col-span-6 flex items-center justify-between gap-2 pt-0.5">
+                      <div class="flex items-center gap-2">
+                        <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none min-h-[36px]">
                           <input
-                            name="code"
-                            type="text"
-                            required
-                            maxlength="32"
-                            value="${escapeHtml(this.quickProductDraft.code)}"
-                            placeholder="Código do artigo *"
-                            class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                            type="checkbox"
+                            name="trackStock"
+                            ${this.quickProductDraft.trackStock ? 'checked' : ''}
+                            class="h-4 w-4 rounded border-slate-300 text-blue-600"
                           />
-                        </div>
-                        <div class="col-span-2">
-                          <input
-                            name="barcode"
-                            type="text"
-                            maxlength="48"
-                            value="${escapeHtml(this.quickProductDraft.barcode)}"
-                            placeholder="Código de barras (opcional)"
-                            class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          />
-                        </div>
-                        <div class="col-span-2">
-                          <input
-                            name="category"
-                            type="text"
-                            maxlength="48"
-                            value="${escapeHtml(this.quickProductDraft.category)}"
-                            placeholder="Categoria"
-                            class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          />
-                        </div>
-                        <div class="col-span-4">
-                          <input
-                            id="quick-product-name-input"
-                            name="name"
-                            type="text"
-                            required
-                            maxlength="160"
-                            value="${escapeHtml(this.quickProductDraft.name)}"
-                            placeholder="Descrição do artigo ou serviço *"
-                            class="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          />
-                        </div>
-                        <div class="col-span-1">
-                          <input
-                            name="unit"
-                            type="text"
-                            list="pos-quick-units-datalist"
-                            maxlength="12"
-                            value="${escapeHtml(this.quickProductDraft.unit)}"
-                            placeholder="un"
-                            class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          />
-                          <datalist id="pos-quick-units-datalist">
-                            ${DEFAULT_PRODUCT_UNITS.map((u) => `<option value="${escapeHtml(u)}"></option>`).join('')}
-                          </datalist>
-                        </div>
-                        <div class="col-span-1">
-                          <select
-                            name="ivaRate"
-                            class="w-full h-9 px-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          >
-                            <option value="14" ${this.quickProductDraft.ivaRate === 14 ? 'selected' : ''}>14%</option>
-                            <option value="0" ${this.quickProductDraft.ivaRate === 0 ? 'selected' : ''}>Isento</option>
-                          </select>
-                        </div>
+                          <span>Controlar stock</span>
+                        </label>
                         ${
-                          canSeeCost
-                            ? `<div class="col-span-3">
-                                <input
-                                  name="costPrice"
-                                  type="text"
-                                  inputmode="decimal"
-                                  value="${escapeHtml(this.quickProductDraft.costPrice)}"
-                                  placeholder="Aquisição Kz (opc.)"
-                                  class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                                />
-                              </div>`
+                          this.quickProductDraft.trackStock
+                            ? `<input
+                                name="stockQty"
+                                type="text"
+                                inputmode="decimal"
+                                value="${escapeHtml(this.quickProductDraft.stockQty)}"
+                                placeholder="Qtd. inicial"
+                                class="w-24 h-8 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                              />`
                             : ''
                         }
-                        <div class="${canSeeCost ? 'col-span-3' : 'col-span-6'}">
-                          <input
-                            name="price"
-                            type="text"
-                            inputmode="decimal"
-                            required
-                            value="${escapeHtml(this.quickProductDraft.price)}"
-                            placeholder="Preço Venda (Kz) *"
-                            class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                          />
-                        </div>
-                        <div class="col-span-6 flex items-center justify-between gap-2 pt-0.5">
-                          <div class="flex items-center gap-2">
-                            <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none min-h-[36px]">
-                              <input
-                                type="checkbox"
-                                name="trackStock"
-                                ${this.quickProductDraft.trackStock ? 'checked' : ''}
-                                class="h-4 w-4 rounded border-slate-300 text-blue-600"
-                              />
-                              <span>Controlar stock</span>
-                            </label>
-                            ${
-                              this.quickProductDraft.trackStock
-                                ? `<input
-                                    name="stockQty"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value="${escapeHtml(this.quickProductDraft.stockQty)}"
-                                    placeholder="Qtd. inicial"
-                                    class="w-24 h-8 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                                  />`
-                                : ''
-                            }
-                          </div>
-                          <button
-                            type="submit"
-                            class="min-h-[40px] px-3 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 whitespace-nowrap shrink-0"
-                          >Guardar e adicionar</button>
-                        </div>
                       </div>
-                    </form>`
-                  : ''
-              }
+                      <button
+                        type="submit"
+                        class="min-h-[40px] px-3 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 whitespace-nowrap shrink-0"
+                      >Guardar e adicionar</button>
+                    </div>
+                  </div>
+                </form>
+              </div>`
+            : ''
+        }
 
-              ${
-                this.scannerNotice
-                  ? `<div class="px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1.5 ${
-                      this.scannerNoticeIsError
-                        ? 'bg-amber-50 border-amber-200 text-amber-800'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    }">
-                      ${ICONS.barcode}
-                      <span>${escapeHtml(this.scannerNotice)}</span>
-                    </div>`
-                  : ''
-              }
+        <div class="relative flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+          ${
+            hasPosSearch
+              ? `<!-- Painel Contextual de Pesquisa (visível apenas enquanto há termo pesquisado) -->
+                <button
+                  type="button"
+                  data-action="clear-pos-search"
+                  aria-label="Fechar resultados da pesquisa"
+                  class="absolute inset-0 z-20 bg-slate-900/20 cursor-default"
+                ></button>
+                <div
+                  data-pos-search-results-panel
+                  class="absolute left-2.5 right-2.5 lg:right-auto lg:w-[min(780px,calc(100%-1.25rem))] top-1.5 z-30 flex flex-col bg-white border border-slate-200 rounded-xl shadow-2xl overflow-hidden max-h-[min(74vh,560px)]"
+                >
+                  <div class="px-2.5 py-1.5 border-b border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span class="text-xs font-semibold text-slate-800 truncate">
+                        ${
+                          visibleProducts.length > 0
+                            ? `${visibleProducts.length} ${visibleProducts.length === 1 ? 'resultado' : 'resultados'} para «${escapeHtml(posQuery)}»`
+                            : `Pesquisa: «${escapeHtml(posQuery)}»`
+                        }
+                      </span>
+                      <select
+                        aria-label="Filtrar resultados por categoria"
+                        data-field="pos-category"
+                        class="min-h-[34px] h-8 px-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
+                      >
+                        <option value="ALL" ${this.posCategoryFilter === 'ALL' ? 'selected' : ''}>Todas (${activeProducts.length})</option>
+                        ${orderedCategories
+                          .map((cat) => {
+                            const active = this.posCategoryFilter === cat;
+                            const count = categoryCounts.get(cat) || 0;
+                            return `<option value="${escapeHtml(cat)}" ${active ? 'selected' : ''}>${escapeHtml(cat)} (${count})</option>`;
+                          })
+                          .join('')}
+                      </select>
+                      ${
+                        !isSimple
+                          ? (() => {
+                              const currentCatalogFilter = this.posStockOnlyFilter
+                                ? 'STOCK'
+                                : String(this.posTaxFilter) === '14'
+                                  ? 'TAX_14'
+                                  : String(this.posTaxFilter) === '0'
+                                    ? 'TAX_0'
+                                    : 'ALL';
+                              return `<select
+                                aria-label="Filtrar resultados por imposto ou stock"
+                                data-field="pos-catalog-filter"
+                                class="min-h-[34px] h-8 px-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
+                              >
+                                <option value="ALL" ${currentCatalogFilter === 'ALL' ? 'selected' : ''}>Todos</option>
+                                <option value="TAX_14" ${currentCatalogFilter === 'TAX_14' ? 'selected' : ''}>IVA 14%</option>
+                                <option value="TAX_0" ${currentCatalogFilter === 'TAX_0' ? 'selected' : ''}>Isento (0%)</option>
+                                <option value="STOCK" ${currentCatalogFilter === 'STOCK' ? 'selected' : ''}>Em stock</option>
+                              </select>`;
+                            })()
+                          : ''
+                      }
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${renderCatalogViewModeSelector(this.catalogViewMode, true)}
+                      <button
+                        type="button"
+                        data-action="clear-pos-search"
+                        title="Fechar e limpar pesquisa (Esc)"
+                        class="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 whitespace-nowrap"
+                      >
+                        ${ICONS.close}
+                        <span>Limpar</span>
+                      </button>
+                    </div>
+                  </div>
 
-              <!-- Única linha compacta: Categorias + Filtro Fiscal/Stock + Alternador Lista / Touch -->
-              <div class="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-                <div class="flex-1 min-w-[130px]">
-                  <select
-                    aria-label="Filtrar catálogo por categoria"
-                    data-field="pos-category"
-                    class="w-full min-h-[36px] h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 truncate"
-                  >
-                    <option value="ALL" ${this.posCategoryFilter === 'ALL' ? 'selected' : ''}>Categoria: Todas (${activeProducts.length})</option>
-                    ${orderedCategories
-                      .map((cat) => {
-                        const active = this.posCategoryFilter === cat;
-                        const count = categoryCounts.get(cat) || 0;
-                        return `<option value="${escapeHtml(cat)}" ${active ? 'selected' : ''}>${escapeHtml(cat)} (${count})</option>`;
-                      })
-                      .join('')}
-                  </select>
-                </div>
-                ${
-                  !isSimple
-                    ? (() => {
-                        const currentCatalogFilter = this.posStockOnlyFilter
-                          ? 'STOCK'
-                          : String(this.posTaxFilter) === '14'
-                            ? 'TAX_14'
-                            : String(this.posTaxFilter) === '0'
-                              ? 'TAX_0'
-                              : 'ALL';
-                        return `<select
-                          aria-label="Filtrar catálogo por imposto ou stock"
-                          data-field="pos-catalog-filter"
-                          class="min-h-[36px] h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 shrink-0"
-                        >
-                          <option value="ALL" ${currentCatalogFilter === 'ALL' ? 'selected' : ''}>Filtro: Todos</option>
-                          <option value="TAX_14" ${currentCatalogFilter === 'TAX_14' ? 'selected' : ''}>IVA 14%</option>
-                          <option value="TAX_0" ${currentCatalogFilter === 'TAX_0' ? 'selected' : ''}>Isento (0%)</option>
-                          <option value="STOCK" ${currentCatalogFilter === 'STOCK' ? 'selected' : ''}>Em stock</option>
-                        </select>`;
-                      })()
-                    : ''
-                }
-                ${renderCatalogViewModeSelector(this.catalogViewMode, true)}
-              </div>
-            </div>
-
-            <div id="pos-touch-catalog-scroll" class="flex-1 overflow-y-auto px-2.5 py-2">
-              ${
-                visibleProducts.length === 0
-                  ? posSuggestions.length > 0
-                    ? `<div class="space-y-2.5">
-                        <div class="flex items-center justify-between gap-2 text-xs text-slate-600 px-0.5">
-                          <span>Sem resultado exato para <strong>${escapeHtml(this.posSearch)}</strong>. Sugestões próximas:</span>
-                          <div class="flex items-center gap-2 shrink-0">
-                            ${
-                              canManageCat
-                                ? `<button
-                                    type="button"
-                                    data-action="toggle-quick-product"
-                                    class="min-h-[40px] px-2.5 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 text-xs text-blue-700 hover:bg-blue-100 font-semibold whitespace-nowrap"
-                                  >+ Cadastrar artigo</button>`
-                                : ''
-                            }
-                            <button
-                              type="button"
-                              data-action="clear-pos-search"
-                              class="min-h-[40px] px-2.5 inline-flex items-center rounded-md border border-slate-200 text-xs text-slate-700 hover:bg-slate-100 font-medium whitespace-nowrap"
-                            >Limpar</button>
-                          </div>
-                        </div>
-                        ${renderCatalogProductCollection({
-                          products: posSuggestions,
-                          cart: this.cart,
-                          mode: effectiveCatalogMode,
-                          action: 'add-suggested-to-cart',
-                          isSuspended,
-                          isSuggestion: true,
-                          spaciousTouchGrid: spaciousGrid,
-                          hideTouchTaxMeta: isSimple,
-                          photoUrls:
-                            effectiveCatalogMode === 'touch' ? this.productPhotoUrls : undefined,
-                        })}
-                      </div>`
-                    : `<div class="min-h-[220px] flex flex-col items-center justify-center gap-3 text-center px-4 py-6 rounded-xl border border-dashed border-slate-200 bg-white/70">
-                        <div class="h-11 w-11 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center">
-                          ${ICONS.package}
-                        </div>
-                        <div class="space-y-1 max-w-sm">
-                          <p class="text-sm font-semibold text-slate-900">
-                            ${
-                              this.products.length === 0
-                                ? 'Ainda não existem artigos no catálogo desta empresa'
-                                : 'Nenhum artigo encontrado para os filtros actuais'
-                            }
-                          </p>
-                          <p class="text-xs text-slate-600 leading-relaxed">
-                            ${
-                              this.products.length === 0
-                                ? 'Cadastre o primeiro produto ou importe a sua lista Excel/CSV para começar a vender.'
-                                : 'Limpe os filtros aplicados ou registe rapidamente um novo artigo.'
-                            }
-                          </p>
-                        </div>
-                        <div class="flex flex-wrap items-center justify-center gap-2">
-                          ${
-                            canManageCat
-                              ? `<button
-                                  type="button"
-                                  data-action="toggle-quick-product"
-                                  class="min-h-[44px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
-                                >+ Cadastrar primeiro artigo</button>
+                  <div id="pos-touch-catalog-scroll" class="flex-1 overflow-y-auto p-2.5">
+                    ${
+                      visibleProducts.length === 0
+                        ? posSuggestions.length > 0
+                          ? `<div class="space-y-2.5">
+                              <div class="flex items-center justify-between gap-2 text-xs text-slate-600 px-0.5">
+                                <span>Sem resultado exato para <strong>${escapeHtml(posQuery)}</strong>. Sugestões próximas:</span>
                                 ${
-                                  this.products.length === 0
+                                  canManageCat
                                     ? `<button
                                         type="button"
-                                        data-action="open-bulk-import-products"
-                                        class="min-h-[44px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 text-xs font-semibold whitespace-nowrap"
-                                      >Importar Excel / CSV</button>
-                                      ${
-                                        !isSimple
-                                          ? `<button
-                                              type="button"
-                                              data-action="open-quick-onboarding-wizard"
-                                              class="min-h-[44px] px-3.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold whitespace-nowrap"
-                                            >Configuração Rápida (&lt; 10 min)</button>`
-                                          : ''
-                                      }`
+                                        data-action="toggle-quick-product"
+                                        class="min-h-[36px] px-2.5 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 text-xs text-blue-700 hover:bg-blue-100 font-semibold whitespace-nowrap shrink-0"
+                                      >+ Cadastrar artigo</button>`
                                     : ''
-                                }`
-                              : ''
-                          }
-                          ${
-                            this.posSearch ||
-                            this.posCategoryFilter !== 'ALL' ||
-                            this.posTaxFilter !== 'ALL' ||
-                            this.posStockOnlyFilter
-                              ? `<button
+                                }
+                              </div>
+                              ${renderCatalogProductCollection({
+                                products: posSuggestions,
+                                cart: this.cart,
+                                mode: effectiveCatalogMode,
+                                action: 'add-suggested-to-cart',
+                                isSuspended,
+                                isSuggestion: true,
+                                spaciousTouchGrid: spaciousGrid,
+                                hideTouchTaxMeta: isSimple,
+                                photoUrls:
+                                  effectiveCatalogMode === 'touch' ? this.productPhotoUrls : undefined,
+                              })}
+                            </div>`
+                          : `<div class="py-8 flex flex-col items-center justify-center gap-3 text-center px-4">
+                              <div class="space-y-1 max-w-sm">
+                                <p class="text-sm font-semibold text-slate-900">
+                                  Nenhum artigo encontrado para «${escapeHtml(posQuery)}»
+                                </p>
+                                <p class="text-xs text-slate-600 leading-relaxed">
+                                  Verifique as iniciais, o código/código de barras ou cadastre rapidamente este artigo.
+                                </p>
+                              </div>
+                              <div class="flex flex-wrap items-center justify-center gap-2">
+                                ${
+                                  canManageCat
+                                    ? `<button
+                                        type="button"
+                                        data-action="toggle-quick-product"
+                                        class="min-h-[40px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
+                                      >+ Cadastrar este artigo</button>`
+                                    : ''
+                                }
+                                <button
                                   type="button"
                                   data-action="reset-pos-catalog-filters"
-                                  class="min-h-[44px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold whitespace-nowrap"
-                                >Limpar pesquisa e filtros</button>`
-                              : ''
-                          }
-                        </div>
-                      </div>`
-                  : renderCatalogProductCollection({
-                      products: visibleProducts,
-                      cart: this.cart,
-                      mode: effectiveCatalogMode,
-                      action: 'add-to-cart',
-                      isSuspended,
-                      spaciousTouchGrid: spaciousGrid,
-                      hideTouchTaxMeta: isSimple,
-                      photoUrls:
-                        effectiveCatalogMode === 'touch' ? this.productPhotoUrls : undefined,
-                    })
-              }
-            </div>
-          </section>
+                                  class="min-h-[40px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold whitespace-nowrap"
+                                >Limpar pesquisa</button>
+                              </div>
+                            </div>`
+                        : renderCatalogProductCollection({
+                            products: visibleProducts,
+                            cart: this.cart,
+                            mode: effectiveCatalogMode,
+                            action: 'add-to-cart',
+                            isSuspended,
+                            spaciousTouchGrid: spaciousGrid,
+                            hideTouchTaxMeta: isSimple,
+                            photoUrls:
+                              effectiveCatalogMode === 'touch' ? this.productPhotoUrls : undefined,
+                          })
+                    }
+                  </div>
+                </div>`
+              : ''
+          }
 
-          <!-- COLUNA 2: Cabeçalho POS (Op. Caixa + Novo Cliente), Cliente, Carrinho & Pagamentos -->
-          <section class="${showInlinePreview ? 'lg:col-span-4' : 'lg:col-span-5'} flex flex-col border-r border-slate-200 bg-white overflow-x-hidden overflow-y-auto ${
-            this.mobilePane === 'CART' ? 'flex' : 'hidden lg:flex'
+          <!-- ÁREA PRINCIPAL: Cabeçalho POS (Op. Caixa + Novo Cliente), Cliente, Carrinho & Pagamentos -->
+          <section class="${showInlinePreview ? (isA4 ? 'lg:col-span-7' : 'lg:col-span-8') : 'lg:col-span-12'} flex flex-col border-r border-slate-200 bg-white overflow-x-hidden overflow-y-auto ${
+            this.mobilePane !== 'PREVIEW' ? 'flex' : 'hidden lg:flex'
           }">
             ${(() => {
               const canOperateCashShift =
@@ -20554,8 +20567,8 @@ export class SilaBillingApp {
                     <p class="text-xs text-slate-600 max-w-xs leading-relaxed">
                       ${
                         this.products.length === 0
-                          ? 'Ainda não tem artigos cadastrados. Cadastre o primeiro artigo à esquerda para iniciar esta venda.'
-                          : 'Toque nos artigos à esquerda ou leia um código de barras para adicionar à venda.'
+                          ? 'Ainda não tem artigos cadastrados. Toque em «+ Novo Artigo» acima ou abra o módulo Produtos para começar.'
+                          : 'Pesquise na barra acima pelas iniciais, nome sem acentos ou código, ou leia um código de barras para adicionar à venda.'
                       }
                     </p>
                     ${
@@ -21229,7 +21242,7 @@ export class SilaBillingApp {
           ${
             !isSimple && (this.posPreviewExpanded || this.mobilePane === 'PREVIEW')
               ? `<!-- COLUNA 3 (Retráctil): Pré-visualização Térmica 80mm / A4 -->
-                <section class="${showInlinePreview ? (isA4 ? 'lg:col-span-4' : 'lg:col-span-3') : 'flex lg:hidden'} relative flex-col sila-bg-grid-light overflow-hidden ${
+                <section class="${showInlinePreview ? (isA4 ? 'lg:col-span-5' : 'lg:col-span-4') : 'flex lg:hidden'} relative flex-col sila-bg-grid-light overflow-hidden ${
                   this.mobilePane === 'PREVIEW' ? 'flex' : 'hidden lg:flex'
                 }">
                   ${renderGeometricWatermarkLayer('light', 'corner')}
