@@ -162,6 +162,31 @@
     88% { transform: translateX(2px); }
   }
 
+  /* POS Carrinho: altura mínima garantida, linha compacta sem buracos e destaque 1.2s no último item */
+  .sila-pos-cart-list {
+    flex: 1 1 auto;
+    min-height: 220px;
+    overflow-y: auto;
+  }
+
+  .sila-pos-cart-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .sila-cart-line-flash {
+    animation: silaCartLineHighlight 1.2s ease-out forwards;
+  }
+
+  @keyframes silaCartLineHighlight {
+    0% { background-color: #dbeafe; }
+    35% { background-color: #eff6ff; }
+    100% { background-color: transparent; }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .sila-pin-slot,
     .sila-pin-dot,
@@ -177,6 +202,10 @@
     }
     .sila-pin-shake {
       animation: none;
+    }
+    .sila-cart-line-flash {
+      animation: none;
+      background-color: #eff6ff;
     }
   }
 }

@@ -51,6 +51,9 @@ export default defineConfig(({ command }): UserConfig => {
           orientation: 'any',
           start_url: '/',
           scope: '/',
+          launch_handler: {
+            client_mode: 'focus-existing',
+          },
           icons: [
             {
               src: '/pwa-192x192.png',

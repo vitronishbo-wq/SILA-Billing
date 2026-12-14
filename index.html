@@ -226,7 +226,6 @@
       (function () {
         window.__SILA_BOOTED__ = false;
         window.__SILA_DEFERRED_PROMPT__ = null;
-        window.__SILA_PWA_INSTALLED__ = false;
 
         if (window.addEventListener) {
           window.addEventListener('beforeinstallprompt', function (e) {
@@ -236,7 +235,6 @@
             window.__SILA_DEFERRED_PROMPT__ = e;
           });
           window.addEventListener('appinstalled', function () {
-            window.__SILA_PWA_INSTALLED__ = true;
             window.__SILA_DEFERRED_PROMPT__ = null;
           });
         }

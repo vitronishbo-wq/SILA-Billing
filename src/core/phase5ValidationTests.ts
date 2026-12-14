@@ -160,6 +160,14 @@ import {
 } from './rbac.ts';
 import { renderTerminalLockScreen } from '../../frontend/ui/rbacViews.ts';
 import {
+  buildPwaInstallGuideContent,
+  detectPwaBrowserPlatform,
+  PwaInstallManager,
+  resolvePwaInstallState,
+  type BeforeInstallPromptEvent,
+  type PwaInstallEnvironment,
+} from '../../frontend/services/pwaInstallManager.ts';
+import {
   buildContextualHelpSpeechScript,
   buildFirstUseSpeechScript,
   FIRST_SALE_GUIDE_DISMISSED_KEY,
@@ -7273,6 +7281,198 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
         appTs.includes('import.meta.env.DEV') &&
         appTs.includes('./dev/devSandboxPhotos'),
       'boot.ts e app.ts devem carregar devSandboxPhotos apenas via import() dinâmico sob import.meta.env.DEV sem importar imagens .jpg no bundle principal'
+    );
+  });
+
+  await test('5.30 Gestor Único PWA (pwaInstallManager): 4 estados, retorno pós-desinstalação, iOS Safari vs in-app/Chrome e manifesto intacto', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    // 1. Regra pura dos 4 estados independentes
+    assert(
+      resolvePwaInstallState({ isStandalone: true, hasInstalledRelatedApps: true, hasDeferredPrompt: true }) === 'RUNNING_IN_APP' &&
+        resolvePwaInstallState({ isStandalone: false, hasInstalledRelatedApps: true, hasDeferredPrompt: true }) === 'INSTALLED_DETECTED' &&
+        resolvePwaInstallState({ isStandalone: false, hasInstalledRelatedApps: false, hasDeferredPrompt: true }) === 'INSTALL_PROMPT_AVAILABLE' &&
+        resolvePwaInstallState({ isStandalone: false, hasInstalledRelatedApps: false, hasDeferredPrompt: false }) === 'MANUAL_INSTALL_GUIDE',
+      'resolvePwaInstallState deve resolver estritamente RUNNING_IN_APP -> INSTALLED_DETECTED -> INSTALL_PROMPT_AVAILABLE -> MANUAL_INSTALL_GUIDE'
+    );
+
+    // 2. Deteção de plataforma sem misturar Safari em Chrome/in-app iOS
+    const iosSafari = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+    });
+    const iosChrome = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/123.0.6312.52 Mobile/15E148 Safari/604.1',
+    });
+    const iosInApp = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/450.0.0]',
+    });
+    const androidChrome = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.80 Mobile Safari/537.36',
+    });
+    const desktopChrome = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+    });
+    const desktopFirefox = detectPwaBrowserPlatform({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
+    });
+
+    assert(
+      iosSafari.platform === 'IOS_SAFARI' &&
+        iosSafari.isIOSFamily === true &&
+        iosChrome.platform === 'IOS_CHROME_OR_ALT' &&
+        iosInApp.platform === 'IOS_IN_APP' &&
+        iosInApp.isInAppBrowser === true &&
+        androidChrome.platform === 'ANDROID_CHROME_EDGE' &&
+        desktopChrome.platform === 'DESKTOP_CHROMIUM' &&
+        desktopFirefox.platform === 'DESKTOP_OTHER',
+      'Deteção de plataforma PWA deve distinguir iOS Safari, Chrome iOS, in-app browser, Android Chromium, Desktop Chromium e outros'
+    );
+
+    // Nunca exibir instruções exclusivas da barra do Safari dentro do Chrome iOS ou Android/Desktop
+    const guideIosChrome = buildPwaInstallGuideContent({
+      state: 'MANUAL_INSTALL_GUIDE',
+      platform: 'IOS_CHROME_OR_ALT',
+      lastPromptOutcome: null,
+      hasInstalledRelatedAppsSupport: false,
+    });
+    const guideAndroid = buildPwaInstallGuideContent({
+      state: 'MANUAL_INSTALL_GUIDE',
+      platform: 'ANDROID_CHROME_EDGE',
+      lastPromptOutcome: 'dismissed',
+      hasInstalledRelatedAppsSupport: true,
+    });
+    const guideInstalled = buildPwaInstallGuideContent({
+      state: 'INSTALLED_DETECTED',
+      platform: 'ANDROID_CHROME_EDGE',
+      lastPromptOutcome: null,
+      hasInstalledRelatedAppsSupport: true,
+    });
+    assert(
+      !guideIosChrome.steps[0]!.textHtml.includes('do Safari') &&
+        !guideAndroid.steps.some((s) => s.textHtml.includes('Safari')) &&
+        guideInstalled.title.includes('já instalado') &&
+        !guideInstalled.subtitle.toLowerCase().includes('abertura automática'),
+      'Guias manuais devem corresponder ao navegador real e INSTALLED_DETECTED deve instruir abertura pelo ícone sem prometer lançamento automático'
+    );
+
+    // 3. Simulação de ciclo de vida completo (1ª visita -> prompt aceite/rejeitado -> standalone -> retorno pós-desinstalação -> re-prompt)
+    const listeners = new Map<string, Set<EventListener>>();
+    let earlyPrompt: BeforeInstallPromptEvent | null = null;
+    let standaloneFlag = false;
+    let relatedApps: unknown[] = [];
+
+    const mockEnv: PwaInstallEnvironment = {
+      getUserAgent: () => 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/123.0.0.0 Mobile Safari/537.36',
+      getPlatformString: () => 'Linux armv8l',
+      getMaxTouchPoints: () => 5,
+      hasMSStream: () => false,
+      isStandaloneDisplay: () => standaloneFlag,
+      hasRelatedAppsApi: () => true,
+      getInstalledRelatedApps: async () => relatedApps,
+      getEarlyDeferredPrompt: () => earlyPrompt,
+      setEarlyDeferredPrompt: (evt) => {
+        earlyPrompt = evt;
+      },
+      addWindowListener: (type, handler) => {
+        if (!listeners.has(`w:${type}`)) listeners.set(`w:${type}`, new Set());
+        listeners.get(`w:${type}`)!.add(handler as EventListener);
+      },
+      removeWindowListener: (type, handler) => {
+        listeners.get(`w:${type}`)?.delete(handler as EventListener);
+      },
+      addDocumentListener: (type, handler) => {
+        if (!listeners.has(`d:${type}`)) listeners.set(`d:${type}`, new Set());
+        listeners.get(`d:${type}`)!.add(handler as EventListener);
+      },
+      removeDocumentListener: (type, handler) => {
+        listeners.get(`d:${type}`)?.delete(handler as EventListener);
+      },
+      watchDisplayModeChange: () => () => {},
+    };
+
+    const emitWin = (type: string, evt: Event) => {
+      for (const fn of listeners.get(`w:${type}`) || []) fn(evt);
+    };
+
+    const mgr = new PwaInstallManager(mockEnv);
+    mgr.init();
+    assert(mgr.getSnapshot().state === 'MANUAL_INSTALL_GUIDE', '1ª visita sem deferredPrompt deve resolver MANUAL_INSTALL_GUIDE');
+
+    // Simula prompt rejeitado (outcome = dismissed) -> limpa referência e cai para MANUAL_INSTALL_GUIDE
+    let dismissedPromptCalled = 0;
+    const makePromptEvt = (outcome: 'accepted' | 'dismissed'): BeforeInstallPromptEvent =>
+      ({
+        preventDefault() {},
+        prompt: async () => {
+          dismissedPromptCalled += 1;
+        },
+        userChoice: Promise.resolve({ outcome, platform: 'web' }),
+      }) as unknown as BeforeInstallPromptEvent;
+
+    emitWin('beforeinstallprompt', makePromptEvt('dismissed'));
+    assert(mgr.getSnapshot().state === 'INSTALL_PROMPT_AVAILABLE', 'beforeinstallprompt deve ativar INSTALL_PROMPT_AVAILABLE');
+
+    const resDismiss = await mgr.triggerInstall();
+    assert(
+      dismissedPromptCalled === 1 &&
+        resDismiss.result === 'PROMPT_DISMISSED' &&
+        mgr.getSnapshot().state === 'MANUAL_INSTALL_GUIDE' &&
+        earlyPrompt === null,
+      'Rejeição deve limpar referência de prompt e cair para MANUAL_INSTALL_GUIDE'
+    );
+
+    // Simula instalação aceite + confirmação OS via getInstalledRelatedApps
+    emitWin('beforeinstallprompt', makePromptEvt('accepted'));
+    relatedApps = [{ platform: 'webapp', url: 'https://silabilling.web.app/manifest.webmanifest' }];
+    const resAccept = await mgr.triggerInstall();
+    assert(
+      resAccept.result === 'PROMPT_ACCEPTED' &&
+        mgr.getSnapshot().state === 'INSTALLED_DETECTED' &&
+        earlyPrompt === null,
+      'Aceitação com confirmação getInstalledRelatedApps deve resolver INSTALLED_DETECTED sem flag booleana fixa'
+    );
+
+    // Simula abertura em standalone -> RUNNING_IN_APP
+    standaloneFlag = true;
+    await mgr.refreshState(true);
+    assert(mgr.getSnapshot().state === 'RUNNING_IN_APP', 'Modo standalone deve resolver RUNNING_IN_APP');
+
+    // Simula desinstalação externa + retorno ao separador (focus) -> resposta vazia não bloqueia e novo beforeinstallprompt reabilita instalação!
+    standaloneFlag = false;
+    relatedApps = [];
+    emitWin('focus', {} as Event);
+    await new Promise((r) => setTimeout(r, 10));
+    assert(
+      mgr.getSnapshot().state === 'MANUAL_INSTALL_GUIDE',
+      'Retorno pós-desinstalação sem confirmação OS não deve permanecer preso em instalado'
+    );
+    emitWin('beforeinstallprompt', makePromptEvt('accepted'));
+    assert(
+      mgr.getSnapshot().state === 'INSTALL_PROMPT_AVAILABLE',
+      'Novo beforeinstallprompt após desinstalação deve restaurar imediatamente INSTALL_PROMPT_AVAILABLE'
+    );
+    mgr.destroy();
+
+    // 4. Integridade do Manifesto e eliminação de isInstalled permanente no código fonte
+    const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    const appTs = fs.readFileSync(path.resolve(process.cwd(), 'frontend/app.ts'), 'utf8');
+
+    assert(
+      viteCfg.includes("id: '/'") &&
+        viteCfg.includes("start_url: '/'") &&
+        viteCfg.includes("scope: '/'") &&
+        viteCfg.includes("display: 'standalone'") &&
+        viteCfg.includes("client_mode: 'focus-existing'") &&
+        !viteCfg.includes('related_applications'),
+      'vite.config.ts deve preservar id/start_url/scope/display, usar apenas launch_handler focus-existing e não inventar related_applications'
+    );
+    assert(
+      !indexHtml.includes('__SILA_PWA_INSTALLED__') &&
+        !appTs.includes('__SILA_PWA_INSTALLED__') &&
+        !appTs.includes('this.isInstalled'),
+      'index.html e frontend/app.ts não devem manter flag booleana persistente isInstalled/__SILA_PWA_INSTALLED__'
     );
   });
 

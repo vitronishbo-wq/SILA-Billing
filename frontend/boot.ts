@@ -36,6 +36,7 @@ import {
   initAutonomousPwaUpdater,
   warmOfflineOperationChunks,
 } from './services/pwaAutoUpdater';
+import { pwaInstallManager } from './services/pwaInstallManager';
 import { renderSilaGeometricMark } from './ui/brandIdentity';
 import { ICONS } from './ui/icons';
 import { renderTenantOnboardingView } from './ui/tenantOnboardingView';
@@ -149,6 +150,12 @@ export class SilaBootController {
   public async mount(): Promise<void> {
     // Carrega o CSS principal de forma não bloqueante em paralelo com IndexedDB + Auth
     const cssReady = import('./styles').catch(() => null);
+
+    try {
+      pwaInstallManager.init();
+    } catch {
+      // Ignora em ambientes sem APIs DOM de instalação
+    }
 
     try {
       initAutonomousPwaUpdater({

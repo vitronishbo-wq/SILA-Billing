@@ -236,6 +236,11 @@ import {
   generateChainedDocumentHash,
 } from '../src/core/saftCrypto';
 import { warmOfflineOperationChunks } from './services/pwaAutoUpdater';
+import {
+  buildPwaInstallGuideContent,
+  pwaInstallManager,
+  type PwaInstallSnapshot,
+} from './services/pwaInstallManager';
 import { renderGeometricWatermarkLayer, renderSilaGeometricMark } from './ui/brandIdentity';
 import { ICONS } from './ui/icons';
 
@@ -507,11 +512,6 @@ type HistoryStatusFilter =
 
 type HistoryPeriodFilter = 'ALL' | 'TODAY' | 'THIS_MONTH' | 'LAST_30D' | 'THIS_YEAR' | 'CUSTOM';
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
-}
-
 function escapeHtml(raw: string): string {
   return String(raw || '')
     .replace(/&/g, '&amp;')
@@ -661,6 +661,10 @@ export class SilaBillingApp {
   private showSuspendedDrawer = false;
   private confirmRemoveCartProductId: string | null = null;
   private confirmClearCart = false;
+  private lastAddedCartProductId: string | null = null;
+  private lastAddedCartSeq = 0;
+  private lastRenderedCartPulseSeq = 0;
+  private cartHighlightTimer: number | null = null;
   private returnOriginInvoice: {
     id: string;
     number: string;
@@ -1099,12 +1103,9 @@ export class SilaBillingApp {
   private storagePersisted: boolean | null = null;
   private backgroundSyncTimer: number | null = null;
 
-  private deferredPrompt: BeforeInstallPromptEvent | null = null;
-  private isInstalled = false;
-  private isIOS = false;
-  private isIOSInAppBrowser = false;
   private iosBannerDismissed = false;
-  private showIOSGuide = false;
+  private showInstallGuideModal = false;
+  private pwaInstallUnsubscribe: (() => void) | null = null;
 
   // Crescimento Orgânico & Ativação Institucional VITRONIS
   private growthModalReason: GrowthTriggerReason | null = null;
@@ -4880,62 +4881,20 @@ export class SilaBillingApp {
   }
 
   private setupGlobalListeners(): void {
-    const standaloneMedia =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(display-mode: standalone)')
-        : null;
-    const standalone =
-      Boolean(standaloneMedia && standaloneMedia.matches) ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
-      Boolean(window.__SILA_PWA_INSTALLED__);
-    this.isInstalled = standalone;
-
-    const ua = window.navigator.userAgent || '';
-    const isClassicIOS = /iPad|iPhone|iPod/i.test(ua) && !('MSStream' in window);
-    const isModernIPadOS =
-      window.navigator.platform === 'MacIntel' && (window.navigator.maxTouchPoints || 0) > 1;
-    this.isIOS = isClassicIOS || isModernIPadOS;
-    this.isIOSInAppBrowser =
-      this.isIOS && /FBAN|FBAV|Instagram|WhatsApp|Line\/|Musical\.ly|Bytedance/i.test(ua);
+    pwaInstallManager.init();
+    if (!this.pwaInstallUnsubscribe) {
+      this.pwaInstallUnsubscribe = pwaInstallManager.subscribe(() => {
+        if (!this.isBooting && !this.isTerminalLocked()) {
+          this.render();
+        }
+      });
+    }
 
     try {
       this.iosBannerDismissed = localStorage.getItem('sila_ios_install_dismissed_v1') === '1';
     } catch {
       this.iosBannerDismissed = false;
     }
-
-    if (window.__SILA_DEFERRED_PROMPT__ && !this.isInstalled) {
-      this.deferredPrompt = window.__SILA_DEFERRED_PROMPT__ as BeforeInstallPromptEvent;
-    }
-
-    if (standaloneMedia) {
-      const onDisplayModeChange = (evt: MediaQueryListEvent) => {
-        if (evt.matches) {
-          this.isInstalled = true;
-          this.deferredPrompt = null;
-          window.__SILA_DEFERRED_PROMPT__ = null;
-          this.render();
-        }
-      };
-      if (typeof standaloneMedia.addEventListener === 'function') {
-        standaloneMedia.addEventListener('change', onDisplayModeChange);
-      }
-    }
-
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      window.__SILA_DEFERRED_PROMPT__ = e;
-      this.deferredPrompt = e as BeforeInstallPromptEvent;
-      this.render();
-    });
-
-    window.addEventListener('appinstalled', () => {
-      window.__SILA_PWA_INSTALLED__ = true;
-      window.__SILA_DEFERRED_PROMPT__ = null;
-      this.isInstalled = true;
-      this.deferredPrompt = null;
-      this.render();
-    });
 
     window.addEventListener('online', () => {
       this.isOnline = true;
@@ -5439,6 +5398,17 @@ export class SilaBillingApp {
         ...(prod.exemptionReason ? { exemptionReason: prod.exemptionReason } : {}),
       });
     }
+    this.lastAddedCartProductId = prod.id;
+    this.lastAddedCartSeq += 1;
+    if (this.cartHighlightTimer !== null) {
+      window.clearTimeout(this.cartHighlightTimer);
+    }
+    this.cartHighlightTimer = window.setTimeout(() => {
+      this.lastAddedCartProductId = null;
+      this.cartHighlightTimer = null;
+      const activeFlash = this.root.querySelectorAll('.sila-cart-line-flash');
+      activeFlash.forEach((node) => node.classList.remove('sila-cart-line-flash'));
+    }, 1250);
     if (prod.trackStock) {
       const avail = Number(prod.stockQty) || 0;
       if (avail <= 0) {
@@ -5454,6 +5424,28 @@ export class SilaBillingApp {
       }
     }
     this.scheduleDraftSave();
+  }
+
+  private scheduleCartAutoScroll(): void {
+    if (
+      !this.lastAddedCartProductId ||
+      this.lastAddedCartSeq === this.lastRenderedCartPulseSeq
+    ) {
+      return;
+    }
+    const targetId = this.lastAddedCartProductId;
+    this.lastRenderedCartPulseSeq = this.lastAddedCartSeq;
+    requestAnimationFrame(() => {
+      const cartList = this.root.querySelector('[data-pos-cart-list]');
+      if (!cartList) return;
+      const rows = cartList.querySelectorAll<HTMLElement>('[data-cart-product-id]');
+      for (const row of rows) {
+        if (row.getAttribute('data-cart-product-id') === targetId) {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          break;
+        }
+      }
+    });
   }
 
   private async refreshBackendHealth(): Promise<void> {
@@ -7971,6 +7963,7 @@ export class SilaBillingApp {
       case 'clear-pos': {
         this.cart = [];
         this.expandedCartProductIds.clear();
+        this.lastAddedCartProductId = null;
         this.refreshCartOperationId();
         this.globalDiscountPct = 0;
         this.globalDiscountInput = '';
@@ -8015,6 +8008,7 @@ export class SilaBillingApp {
         await localDb.saveSuspendedSales(this.suspendedSales, this.activeCompany.id);
         this.cart = [];
         this.expandedCartProductIds.clear();
+        this.lastAddedCartProductId = null;
         this.refreshCartOperationId();
         this.globalDiscountPct = 0;
         this.globalDiscountInput = '';
@@ -9313,30 +9307,26 @@ export class SilaBillingApp {
         break;
       }
       case 'install-pwa': {
-        if (this.deferredPrompt) {
-          const promptEvent = this.deferredPrompt;
-          this.deferredPrompt = null;
-          window.__SILA_DEFERRED_PROMPT__ = null;
-          await promptEvent.prompt();
-          const choice = await promptEvent.userChoice;
-          if (choice.outcome === 'accepted') {
-            this.isInstalled = true;
-            window.__SILA_PWA_INSTALLED__ = true;
-          }
-          this.render();
-        } else if (this.isIOS) {
-          this.showIOSGuide = true;
-          this.render();
+        const outcome = await pwaInstallManager.triggerInstall();
+        if (
+          outcome.result === 'INSTALLED_DETECTED_GUIDE' ||
+          outcome.result === 'MANUAL_GUIDE_REQUIRED'
+        ) {
+          this.showInstallGuideModal = true;
         }
-        break;
-      }
-      case 'open-ios-guide': {
-        this.showIOSGuide = true;
         this.render();
         break;
       }
+      case 'open-install-guide':
+      case 'open-ios-guide': {
+        await pwaInstallManager.refreshState(true);
+        this.showInstallGuideModal = true;
+        this.render();
+        break;
+      }
+      case 'close-install-guide':
       case 'close-ios-guide': {
-        this.showIOSGuide = false;
+        this.showInstallGuideModal = false;
         this.render();
         break;
       }
@@ -11502,7 +11492,7 @@ export class SilaBillingApp {
     }
 
     const hasBlockingModal =
-      this.showIOSGuide ||
+      this.showInstallGuideModal ||
       this.showOperatorSwitchModal ||
       this.showSupervisorAuthModal ||
       this.showPrivacyPolicyModal ||
@@ -11596,8 +11586,8 @@ export class SilaBillingApp {
         this.render();
         return;
       }
-      if (this.showIOSGuide) {
-        this.showIOSGuide = false;
+      if (this.showInstallGuideModal) {
+        this.showInstallGuideModal = false;
         this.render();
         return;
       }
@@ -18065,7 +18055,8 @@ export class SilaBillingApp {
         queuedDeleteCount +
         openConflictsCount;
 
-    const canInstall = !this.isInstalled && (Boolean(this.deferredPrompt) || this.isIOS);
+    const pwaSnap = pwaInstallManager.getSnapshot();
+    const canShowInstallAction = pwaSnap.state !== 'RUNNING_IN_APP';
     const effectiveRole = this.getEffectiveRole();
     const unlockedMember = this.getUnlockedMember();
     const unlockedPerms = this.getUnlockedPermissions();
@@ -18452,14 +18443,25 @@ export class SilaBillingApp {
                               }
                             </button>
                             ${
-                              canInstall
+                              canShowInstallAction
                                 ? `<button
                                     type="button"
-                                    data-action="install-pwa"
+                                    data-action="${pwaSnap.state === 'INSTALL_PROMPT_AVAILABLE' ? 'install-pwa' : 'open-install-guide'}"
                                     class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-blue-700/40 text-blue-300 text-left flex items-center gap-2.5 transition-colors"
                                   >
-                                    <span>${this.isIOS && !this.deferredPrompt ? ICONS.iosShare : ICONS.download}</span>
-                                    <span>Instalar Aplicação</span>
+                                    <span>${
+                                      pwaSnap.state === 'INSTALLED_DETECTED'
+                                        ? ICONS.externalLink
+                                        : pwaSnap.platform === 'IOS_SAFARI' ||
+                                            pwaSnap.platform === 'IOS_CHROME_OR_ALT'
+                                          ? ICONS.iosShare
+                                          : ICONS.download
+                                    }</span>
+                                    <span>${
+                                      pwaSnap.state === 'INSTALLED_DETECTED'
+                                        ? 'Abrir App Instalada'
+                                        : 'Instalar Aplicação'
+                                    }</span>
                                   </button>`
                                 : ''
                             }
@@ -18526,21 +18528,10 @@ export class SilaBillingApp {
             ${
               !this.isBooting &&
               !isUnassigned &&
-              effectiveExpMode !== 'SIMPLE' &&
-              this.activeModule !== 'SETTINGS' &&
-              canViewMaster &&
-              masterCheck &&
-              !masterCheck.readyForProductionEmission
-                ? `<div class="relative z-10 px-4 py-1.5 bg-white/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
-                    <span class="text-slate-600 tabular-nums">
-                      <strong class="font-semibold text-slate-900">Modo Simulação</strong> · Ficha Mestre a ${masterCheck.completionPct}% — complete os dados fiscais para activar Produção AGT.
-                    </span>
-                    <button
-                      type="button"
-                      data-action="open-company-master-direct"
-                      class="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline whitespace-nowrap shrink-0"
-                    >Completar Ficha Mestre →</button>
-                  </div>`
+              !(this.requiresCompanyOnboarding || !this.activeCompany.id) &&
+              (this.activeModule === 'NEW_POS' || this.activeModule === 'NEW_A4') &&
+              !this.isTrialExpiredBlocked()
+                ? this.renderPosTopUtilityStrip(effectiveExpMode === 'SIMPLE', canViewMaster)
                 : ''
             }
             <div class="relative z-10 shrink-0">
@@ -18565,7 +18556,7 @@ export class SilaBillingApp {
 
       </div>
 
-      ${this.showIOSGuide ? this.renderIOSModal() : ''}
+      ${this.showInstallGuideModal ? this.renderPwaInstallGuideModal(pwaSnap) : ''}
       ${
         this.showOperatorSwitchModal
           ? this.renderOperatorSwitchModal()
@@ -18802,6 +18793,7 @@ export class SilaBillingApp {
       }
     `;
     this.scheduleVisibleTouchPhotoObserver();
+    this.scheduleCartAutoScroll();
   }
 
   private renderBooting(): string {
@@ -19001,6 +18993,210 @@ export class SilaBillingApp {
   }
 
   // ==================== 1, 2 & 3. ÁREA DE FATURAÇÃO UNIFICADA POS & A4 ====================
+
+  private renderPosTopUtilityStrip(isSimple: boolean, canViewMaster: boolean): string {
+    const isA4 = this.previewFormat === 'A4';
+    const hasSaleOps =
+      this.cart.length > 0 ||
+      this.suspendedSales.length > 0 ||
+      (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
+
+    return `
+      <div class="relative z-20 px-3 py-1 bg-white/95 border-b border-slate-200 shrink-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-[11px] font-medium text-slate-600 tabular-nums truncate">
+              ${escapeHtml(this.docType === 'FR' ? 'Factura / Recibo' : 'Proforma')} · Caixa ${escapeHtml(this.cashier)} · Op. ${escapeHtml(this.operator)}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-action="toggle-pos-preview"
+              title="${this.posPreviewExpanded ? 'Recolher pré-visualização do documento' : 'Pré-visualizar documento antes ou após emissão'}"
+              class="hidden lg:inline-flex min-h-[34px] px-2.5 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                this.posPreviewExpanded
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }"
+            >
+              ${ICONS.fileA4}
+              <span>${this.posPreviewExpanded ? (isA4 ? 'Ocultar A4' : 'Ocultar Talão') : isA4 ? 'Pré-visualizar A4' : 'Pré-visualizar Talão'}</span>
+            </button>
+
+            <div data-pos-actions-zone class="relative shrink-0">
+              <button
+                type="button"
+                data-action="toggle-pos-actions-menu"
+                aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
+                title="Configurações da venda, pré-visualização, vendas em espera e trocas"
+                class="min-h-[34px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                  this.showPosActionsMenu || this.showOptionsDrawer
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }"
+              >
+                ${ICONS.settings}
+                <span>Configurações</span>
+                ${
+                  this.suspendedSales.length > 0
+                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
+                    : ''
+                }
+                <span>${this.showPosActionsMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
+              </button>
+
+              ${
+                this.showPosActionsMenu
+                  ? `<div class="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1.5">
+                      ${
+                        !isSimple
+                          ? `<div class="space-y-0.5">
+                              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                Configuração da Venda
+                              </div>
+                              <button
+                                type="button"
+                                data-action="toggle-pos-options"
+                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
+                                  this.showOptionsDrawer ? 'bg-slate-100 font-semibold' : ''
+                                }"
+                              >
+                                <span class="flex items-center gap-2 min-w-0">
+                                  ${ICONS.settings}
+                                  <span>Tipo, Caixa e Operador</span>
+                                </span>
+                                <span class="text-[11px] font-mono text-slate-500">${escapeHtml(this.docType)} · ${escapeHtml(this.cashier)}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-action="toggle-pos-auto-preview"
+                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
+                                  this.posAutoPreviewBeforeEmit ? 'bg-blue-50 text-blue-800 font-semibold' : ''
+                                }"
+                              >
+                                <span class="flex items-center gap-2 min-w-0">
+                                  ${ICONS.fileA4}
+                                  <span>Abrir pré-visualização ao emitir</span>
+                                </span>
+                                ${this.posAutoPreviewBeforeEmit ? ICONS.check : '<span class="text-[11px] text-slate-400">Off</span>'}
+                              </button>
+                            </div>`
+                          : ''
+                      }
+                      ${
+                        hasSaleOps
+                          ? `<div class="space-y-0.5 ${!isSimple ? 'pt-1 border-t border-slate-100' : ''}">
+                              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                Operações da Venda
+                              </div>
+                              ${
+                                this.cart.length > 0
+                                  ? `<button
+                                      type="button"
+                                      data-action="suspend-sale"
+                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
+                                    >
+                                      ${ICONS.pause}
+                                      <span>Suspender Venda (Em espera)</span>
+                                    </button>`
+                                  : ''
+                              }
+                              ${
+                                this.suspendedSales.length > 0
+                                  ? `<button
+                                      type="button"
+                                      data-action="toggle-suspended-drawer"
+                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-amber-50 text-amber-900 font-medium text-left flex items-center justify-between gap-2 transition-colors"
+                                    >
+                                      <span class="flex items-center gap-2">
+                                        ${ICONS.play}
+                                        <span>Recuperar em Espera</span>
+                                      </span>
+                                      <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] tabular-nums">${this.suspendedSales.length}</span>
+                                    </button>`
+                                  : ''
+                              }
+                              ${
+                                !isSimple && this.invoices.length > 0 && !this.returnOriginInvoice
+                                  ? `<button
+                                      type="button"
+                                      data-action="open-history-for-return"
+                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
+                                    >
+                                      ${ICONS.exchange}
+                                      <span>Troca / Devolução</span>
+                                    </button>`
+                                  : ''
+                              }
+                            </div>`
+                          : ''
+                      }
+                      ${
+                        canViewMaster || this.canManageCompanySettings()
+                          ? `<div class="pt-1 border-t border-slate-100">
+                              <button
+                                type="button"
+                                data-action="nav"
+                                data-value="SETTINGS"
+                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 text-slate-700 transition-colors"
+                              >
+                                <span class="flex items-center gap-2">
+                                  ${ICONS.settings}
+                                  <span>Configurações e Ficha Mestre</span>
+                                </span>
+                                <span class="text-slate-400">→</span>
+                              </button>
+                            </div>`
+                          : ''
+                      }
+                    </div>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        ${
+          !isSimple && this.showOptionsDrawer
+            ? `<div class="mt-1.5 pt-1.5 border-t border-slate-100 grid grid-cols-3 sm:max-w-lg sm:ml-auto gap-2 text-xs">
+                <div>
+                  <label class="block text-[10px] text-slate-500 mb-0.5">Documento</label>
+                  <select
+                    data-field="pos-doctype"
+                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs"
+                  >
+                    <option value="FR" ${this.docType === 'FR' ? 'selected' : ''}>Factura/Recibo</option>
+                    <option value="FP" ${this.docType === 'FP' ? 'selected' : ''}>Proforma</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[10px] text-slate-500 mb-0.5">Caixa</label>
+                  <input
+                    type="text"
+                    maxlength="8"
+                    data-field="pos-cashier"
+                    value="${escapeHtml(this.cashier)}"
+                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label class="block text-[10px] text-slate-500 mb-0.5">Operador</label>
+                  <input
+                    type="text"
+                    maxlength="12"
+                    data-field="pos-operator"
+                    value="${escapeHtml(this.operator)}"
+                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
+                  />
+                </div>
+              </div>`
+            : ''
+        }
+      </div>
+    `;
+  }
 
   private renderPosWorkspace(): string {
     if (this.isTrialExpiredBlocked()) {
@@ -19491,8 +19687,8 @@ export class SilaBillingApp {
             </div>
           </section>
 
-          <!-- COLUNA 2: Cabeçalho POS (Caixa + Pré-visualização + Config.), Cliente, Carrinho & Pagamentos -->
-          <section class="${showInlinePreview ? 'lg:col-span-4' : 'lg:col-span-5'} flex flex-col border-r border-slate-200 bg-white overflow-hidden ${
+          <!-- COLUNA 2: Cabeçalho POS (Op. Caixa + Novo Cliente), Cliente, Carrinho & Pagamentos -->
+          <section class="${showInlinePreview ? 'lg:col-span-4' : 'lg:col-span-5'} flex flex-col border-r border-slate-200 bg-white overflow-x-hidden overflow-y-auto ${
             this.mobilePane === 'CART' ? 'flex' : 'hidden lg:flex'
           }">
             ${(() => {
@@ -19509,14 +19705,10 @@ export class SilaBillingApp {
                     this.cashMovements
                   )
                 : null;
-              const hasSaleOps =
-                this.cart.length > 0 ||
-                this.suspendedSales.length > 0 ||
-                (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
 
               return `
-                <!-- Cabeçalho do POS: Operações de Caixa + Pré-visualização + Config. da Venda -->
-                <div class="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 flex-wrap shrink-0">
+                <!-- Cabeçalho compacto do POS: Op. Caixa (esq.) + Novo Cliente em paralelo (dir.) -->
+                <div class="px-2.5 py-1 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-1.5 shrink-0">
                   <div class="flex items-center gap-1.5 min-w-0">
                     ${
                       canOperateCashShift
@@ -19525,16 +19717,16 @@ export class SilaBillingApp {
                               type="button"
                               data-action="toggle-pos-cash-menu"
                               aria-expanded="${this.showPosCashMenu ? 'true' : 'false'}"
-                              title="Gaveta, reforço, sangria e fecho de caixa"
-                              class="min-h-[44px] px-3 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap ${
+                              title="Operações de Caixa: gaveta, reforço, sangria e fecho"
+                              class="min-h-[38px] px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                                 this.showPosCashMenu || this.posQuickCashPanel
                                   ? 'bg-slate-900 text-white border-slate-900'
                                   : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
                               }"
                             >
                               ${ICONS.wallet}
-                              <span class="font-semibold">Operações de Caixa</span>
-                              <span class="hidden sm:inline text-[11px] font-mono tabular-nums ${
+                              <span class="font-semibold">Op. Caixa</span>
+                              <span class="text-[11px] font-mono tabular-nums ${
                                 this.showPosCashMenu || this.posQuickCashPanel
                                   ? 'text-slate-300'
                                   : openCashShift && cashShiftSummary
@@ -19613,159 +19805,49 @@ export class SilaBillingApp {
                                 : ''
                             }
                           </div>`
-                        : `<span class="text-xs font-medium text-slate-600 tabular-nums">
+                        : `<span class="text-xs font-medium text-slate-600 tabular-nums truncate">
                             ${escapeHtml(this.docType === 'FR' ? 'Factura / Recibo' : 'Proforma')} · Caixa ${escapeHtml(this.cashier)}
                           </span>`
                     }
                   </div>
 
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      data-action="toggle-pos-preview"
-                      title="${this.posPreviewExpanded ? 'Recolher pré-visualização do documento' : 'Pré-visualizar documento antes ou após emissão'}"
-                      class="hidden lg:flex min-h-[44px] px-3 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                        this.posPreviewExpanded
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                      }"
-                    >
-                      ${ICONS.fileA4}
-                      <span>${this.posPreviewExpanded ? (isA4 ? 'Ocultar A4' : 'Ocultar Talão') : isA4 ? 'Pré-visualizar A4' : 'Pré-visualizar Talão'}</span>
-                    </button>
-
-                    <div data-pos-actions-zone class="relative shrink-0">
-                      <button
-                        type="button"
-                        data-action="toggle-pos-actions-menu"
-                        aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
-                        title="Configurações da venda, vendas em espera e trocas"
-                        class="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                          this.showPosActionsMenu || this.showOptionsDrawer
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                        }"
-                      >
-                        ${ICONS.settings}
-                        <span>Opções</span>
-                        ${
-                          this.suspendedSales.length > 0
-                            ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
-                            : ''
-                        }
-                        <span>${this.showPosActionsMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
-                      </button>
-
-                      ${
-                        this.showPosActionsMenu
-                          ? `<div class="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1.5">
-                              ${
-                                !isSimple
-                                  ? `<div class="space-y-0.5">
-                                      <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                        Configuração da Venda
-                                      </div>
-                                      <button
-                                        type="button"
-                                        data-action="toggle-pos-options"
-                                        class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                          this.showOptionsDrawer ? 'bg-slate-100 font-semibold' : ''
-                                        }"
-                                      >
-                                        <span class="flex items-center gap-2 min-w-0">
-                                          ${ICONS.settings}
-                                          <span>Tipo, Caixa e Operador</span>
-                                        </span>
-                                        <span class="text-[11px] font-mono text-slate-500">${escapeHtml(this.docType)} · ${escapeHtml(this.cashier)}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        data-action="toggle-pos-auto-preview"
-                                        class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                          this.posAutoPreviewBeforeEmit ? 'bg-blue-50 text-blue-800 font-semibold' : ''
-                                        }"
-                                      >
-                                        <span class="flex items-center gap-2 min-w-0">
-                                          ${ICONS.fileA4}
-                                          <span>Abrir pré-visualização ao emitir</span>
-                                        </span>
-                                        ${this.posAutoPreviewBeforeEmit ? ICONS.check : '<span class="text-[11px] text-slate-400">Off</span>'}
-                                      </button>
-                                    </div>`
-                                  : ''
-                              }
-                              ${
-                                hasSaleOps
-                                  ? `<div class="space-y-0.5 ${!isSimple ? 'pt-1 border-t border-slate-100' : ''}">
-                                      <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                        Operações da Venda
-                                      </div>
-                                      ${
-                                        this.cart.length > 0
-                                          ? `<button
-                                              type="button"
-                                              data-action="suspend-sale"
-                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.pause}
-                                              <span>Suspender Venda (Em espera)</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                      ${
-                                        this.suspendedSales.length > 0
-                                          ? `<button
-                                              type="button"
-                                              data-action="toggle-suspended-drawer"
-                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-amber-50 text-amber-900 font-medium text-left flex items-center justify-between gap-2 transition-colors"
-                                            >
-                                              <span class="flex items-center gap-2">
-                                                ${ICONS.play}
-                                                <span>Recuperar em Espera</span>
-                                              </span>
-                                              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] tabular-nums">${this.suspendedSales.length}</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                      ${
-                                        !isSimple && this.invoices.length > 0 && !this.returnOriginInvoice
-                                          ? `<button
-                                              type="button"
-                                              data-action="open-history-for-return"
-                                              class="w-full min-h-[44px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                            >
-                                              ${ICONS.exchange}
-                                              <span>Troca / Devolução</span>
-                                            </button>`
-                                          : ''
-                                      }
-                                    </div>`
-                                  : ''
-                              }
-                            </div>`
-                          : ''
-                      }
-                    </div>
-                  </div>
+                  ${
+                    canCreateCust
+                      ? `<button
+                          type="button"
+                          data-action="toggle-quick-customer"
+                          ${isSuspended ? 'disabled' : ''}
+                          title="Cadastro rápido de cliente sem sair da fatura"
+                          class="min-h-[38px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                            this.showQuickCustomerForm
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                          }"
+                        >
+                          ${ICONS.userPlus}
+                          <span>Novo Cliente</span>
+                        </button>`
+                      : ''
+                  }
                 </div>
               `;
             })()}
 
             ${!isSimple && this.posQuickCashPanel ? this.renderPosQuickCashBar(isSuspended) : ''}
 
-            <!-- Bloco de Cliente (claramente separado da configuração da venda) -->
-            <div class="p-3 border-b border-slate-200 space-y-2 shrink-0">
+            <!-- Bloco de Cliente (largura limpa e compactada para o carrinho subir) -->
+            <div class="px-2.5 py-1 border-b border-slate-200 space-y-1 shrink-0">
               <div class="flex items-center gap-1.5">
-                <div class="flex-1 min-w-0 flex items-center bg-slate-50 border border-slate-200 rounded-lg min-h-[44px] focus-within:border-blue-600">
+                <div class="flex-1 min-w-0 flex items-center bg-slate-50 border border-slate-200 rounded-lg min-h-[38px] focus-within:border-blue-600">
                   <button
                     type="button"
                     data-action="toggle-customer-picker"
                     title="Pesquisar e selecionar cliente rapidamente"
-                    class="flex-1 min-h-[44px] px-2.5 text-left flex items-center justify-between gap-2 min-w-0"
+                    class="flex-1 min-h-[38px] px-2.5 py-0.5 text-left flex items-center justify-between gap-2 min-w-0"
                   >
                     <div class="min-w-0">
-                      <div class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(selectedCustomer.name)}</div>
-                      <div class="text-[11px] text-slate-600 font-mono truncate tabular-nums">
+                      <div class="text-xs font-semibold text-slate-900 truncate leading-tight">${escapeHtml(selectedCustomer.name)}</div>
+                      <div class="text-[11px] text-slate-600 font-mono truncate tabular-nums leading-tight">
                         ${escapeHtml(selectedCustomer.nif || 'Consumidor Final')} · ${escapeHtml(selectedCustomer.locality || defaultLocality)}${
                           selectedCustomerOpenDebt > 0
                             ? ` · <span class="text-amber-700 font-semibold">Dívida: ${formatKzNumber(selectedCustomerOpenDebt)} Kz</span>`
@@ -19789,27 +19871,8 @@ export class SilaBillingApp {
                         type="button"
                         data-action="select-final-consumer"
                         title="Seleção rápida de Consumidor Final (Venda Directa)"
-                        class="min-h-[44px] px-2.5 flex items-center justify-center rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+                        class="min-h-[38px] px-2.5 flex items-center justify-center rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
                       >Consumidor Final</button>`
-                    : ''
-                }
-
-                ${
-                  canCreateCust
-                    ? `<button
-                        type="button"
-                        data-action="toggle-quick-customer"
-                        ${isSuspended ? 'disabled' : ''}
-                        title="Cadastro rápido de cliente sem sair da fatura"
-                        class="min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-                          this.showQuickCustomerForm
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }"
-                      >
-                        ${ICONS.userPlus}
-                        <span>Novo Cliente</span>
-                      </button>`
                     : ''
                 }
               </div>
@@ -20153,50 +20216,12 @@ export class SilaBillingApp {
                   : ''
               }
 
-              ${
-                this.showOptionsDrawer
-                  ? `
-                  <div class="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <label class="block text-[10px] text-slate-500 mb-0.5">Documento</label>
-                      <select
-                        data-field="pos-doctype"
-                        class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs"
-                      >
-                        <option value="FR" ${this.docType === 'FR' ? 'selected' : ''}>Factura/Recibo</option>
-                        <option value="FP" ${this.docType === 'FP' ? 'selected' : ''}>Proforma</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label class="block text-[10px] text-slate-500 mb-0.5">Caixa</label>
-                      <input
-                        type="text"
-                        maxlength="8"
-                        data-field="pos-cashier"
-                        value="${escapeHtml(this.cashier)}"
-                        class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label class="block text-[10px] text-slate-500 mb-0.5">Operador</label>
-                      <input
-                        type="text"
-                        maxlength="12"
-                        data-field="pos-operator"
-                        value="${escapeHtml(this.operator)}"
-                        class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-                `
-                  : ''
-              }
             </div>
 
             <!-- Cabeçalho compacto da lista de artigos adicionados -->
             ${
               this.cart.length > 0
-                ? `<div class="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 tabular-nums">
+                ? `<div class="px-2.5 py-1 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 tabular-nums">
                     <span>${this.cart.length} ${this.cart.length === 1 ? 'artigo' : 'artigos'} · ${cartCount} un</span>
                     <div class="flex items-center gap-2 shrink-0">
                       <button
@@ -20231,8 +20256,8 @@ export class SilaBillingApp {
                 : ''
             }
 
-            <!-- Lista de Artigos Adicionados com Edição Direta de Qtd, Preço Autorizado, Desconto % e IVA -->
-            <div class="flex-1 overflow-y-auto divide-y divide-slate-100">
+            <!-- Lista de Artigos Adicionados: altura mínima 220px (5-6+ itens visíveis) e linha única compacta -->
+            <div data-pos-cart-list class="sila-pos-cart-list divide-y divide-slate-100">
               ${
                 this.cart.length === 0
                   ? `
@@ -20323,28 +20348,32 @@ export class SilaBillingApp {
                             : '';
                         const isConfirmingRemove = this.confirmRemoveCartProductId === line.productId;
                         const isDetailsOpen = !isSimple && this.expandedCartProductIds.has(line.productId);
+                        const isRecentlyAdded = this.lastAddedCartProductId === line.productId;
 
                         return `
-                        <div class="hover:bg-slate-50/40 transition-colors">
-                          <div class="px-3 py-2.5 flex items-center justify-between gap-2">
+                        <div
+                          data-cart-product-id="${escapeHtml(line.productId)}"
+                          class="hover:bg-slate-50/60 transition-colors ${isRecentlyAdded ? 'sila-cart-line-flash' : ''}"
+                        >
+                          <div class="sila-pos-cart-row">
                             <div class="min-w-0 flex-1">
                               <div class="text-xs font-semibold text-slate-900 truncate" title="${escapeHtml(line.description)}">${escapeHtml(line.description)}</div>
                               ${
                                 stockWarn
-                                  ? `<div class="text-[11px] font-mono tabular-nums mt-0.5">${stockWarn}</div>`
+                                  ? `<div class="text-[10.5px] font-mono tabular-nums leading-tight">${stockWarn}</div>`
                                   : ''
                               }
                             </div>
 
                             <div class="flex items-center gap-1.5 shrink-0">
-                              <div class="flex items-center border border-slate-200 rounded-lg bg-white h-11 shrink-0">
+                              <div class="flex items-center border border-slate-200 rounded-md bg-white h-8 shrink-0">
                                 <button
                                   type="button"
                                   data-action="qty-delta"
                                   data-id="${escapeHtml(line.productId)}"
                                   data-value="-1"
                                   title="Diminuir quantidade"
-                                  class="h-full w-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-l-lg"
+                                  class="h-full w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-l-md"
                                 >${ICONS.minus}</button>
                                 <input
                                   id="cart-qty-${domKey}"
@@ -20354,7 +20383,7 @@ export class SilaBillingApp {
                                   data-field="cart-qty-live"
                                   data-id="${escapeHtml(line.productId)}"
                                   value="${line.qty}"
-                                  class="w-10 h-full text-center text-xs font-mono font-semibold tabular-nums focus:outline-none focus:bg-blue-50/40"
+                                  class="w-8 h-full text-center text-xs font-mono font-semibold tabular-nums focus:outline-none focus:bg-blue-50/40"
                                 />
                                 <button
                                   type="button"
@@ -20362,11 +20391,11 @@ export class SilaBillingApp {
                                   data-id="${escapeHtml(line.productId)}"
                                   data-value="1"
                                   title="Aumentar quantidade"
-                                  class="h-full w-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-r-lg"
+                                  class="h-full w-7 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-r-md"
                                 >${ICONS.plus}</button>
                               </div>
 
-                              <div class="min-w-[78px] text-right font-mono font-bold text-xs text-slate-900 tabular-nums whitespace-nowrap">
+                              <div class="min-w-[66px] text-right font-mono font-bold text-xs text-slate-900 tabular-nums whitespace-nowrap">
                                 ${formatKzNumber(line.lineTotal)} Kz
                               </div>
 
@@ -20378,7 +20407,7 @@ export class SilaBillingApp {
                                       data-id="${escapeHtml(line.productId)}"
                                       aria-expanded="${isDetailsOpen ? 'true' : 'false'}"
                                       title="${isDetailsOpen ? 'Ocultar código, preço, desconto e IVA' : 'Editar preço, desconto, IVA e ver código/SKU'}"
-                                      class="min-h-[44px] w-10 flex items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                                      class="h-8 w-8 flex items-center justify-center rounded-md border transition-colors shrink-0 ${
                                         isDetailsOpen
                                           ? 'bg-slate-900 text-white border-slate-900'
                                           : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
@@ -20394,14 +20423,14 @@ export class SilaBillingApp {
                                         type="button"
                                         data-action="remove-cart-item"
                                         data-id="${escapeHtml(line.productId)}"
-                                        class="min-h-[44px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 whitespace-nowrap"
+                                        class="h-8 px-2 rounded-md bg-red-600 text-white text-[11px] font-semibold hover:bg-red-700 whitespace-nowrap"
                                       >Remover</button>
                                       <button
                                         type="button"
                                         data-action="cancel-remove-cart-item"
                                         aria-label="Manter artigo"
                                         title="Manter artigo"
-                                        class="min-h-[44px] w-10 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                                        class="h-8 w-8 flex items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
                                       >${ICONS.close}</button>
                                     </div>`
                                   : `<button
@@ -20410,7 +20439,7 @@ export class SilaBillingApp {
                                       data-id="${escapeHtml(line.productId)}"
                                       aria-label="Remover artigo"
                                       title="Remover artigo"
-                                      class="min-h-[44px] w-10 flex items-center justify-center text-slate-500 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors shrink-0"
+                                      class="h-8 w-8 flex items-center justify-center text-slate-500 hover:text-red-600 rounded-md hover:bg-red-50 transition-colors shrink-0"
                                     >${ICONS.trash}</button>`
                               }
                             </div>
@@ -20518,13 +20547,13 @@ export class SilaBillingApp {
               }
             </div>
 
-            <!-- Rodapé Faturação: Desconto Global, Observações, Impostos, Pagamentos & Emissão -->
-            <div class="border-t border-slate-200 bg-slate-50 p-3 space-y-2.5 shrink-0">
+            <!-- Rodapé Faturação compacto: Desconto, Impostos, Pagamentos, Valores & Emissão -->
+            <div class="border-t border-slate-200 bg-slate-50 px-2.5 pt-2 pb-3 space-y-1.5 shrink-0">
               ${
                 !isSimple
                   ? `<!-- Linha rápida: Desconto global (%) + Observações da venda -->
                     <div class="grid grid-cols-12 gap-1.5">
-                      <div class="col-span-5 flex items-center gap-1 h-9 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
+                      <div class="col-span-5 flex items-center gap-1 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
                         <span class="text-[11px] text-slate-600 shrink-0">Desconto</span>
                         <input
                           id="global-discount-input"
@@ -20537,7 +20566,7 @@ export class SilaBillingApp {
                         />
                         <span class="text-[11px] text-slate-500 shrink-0">%</span>
                       </div>
-                      <div class="col-span-7 flex items-center gap-1.5 h-9 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
+                      <div class="col-span-7 flex items-center gap-1.5 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
                         <span class="text-slate-400 shrink-0">${ICONS.note}</span>
                         <input
                           id="pos-notes-inline"
@@ -20555,10 +20584,10 @@ export class SilaBillingApp {
 
               ${
                 !isSimple
-                  ? `<div class="space-y-1 text-xs tabular-nums">
-                      <div class="flex justify-between text-slate-600">
-                        <span>Subtotal</span>
-                        <span class="font-mono">${formatKzNumber(totals.merchandiseTotal)} Kz</span>
+                  ? `<div class="space-y-0.5 text-[11px] leading-tight tabular-nums">
+                      <div class="flex items-center justify-between gap-2 text-slate-600">
+                        <span>Subtotal <strong class="font-mono font-semibold text-slate-800">${formatKzNumber(totals.merchandiseTotal)} Kz</strong></span>
+                        <span>IVA 14% <strong class="font-mono font-semibold text-slate-800">${formatKzNumber(totals.taxTotal)} Kz</strong></span>
                       </div>
                       ${
                         totals.lineDiscountTotal > 0
@@ -20576,10 +20605,6 @@ export class SilaBillingApp {
                             </div>`
                           : ''
                       }
-                      <div class="flex justify-between text-slate-600">
-                        <span>Impostos (IVA 14%)</span>
-                        <span class="font-mono">${formatKzNumber(totals.taxTotal)} Kz</span>
-                      </div>
                       ${
                         totals.taxBase0 > 0
                           ? `<div class="flex justify-between text-[11px] text-slate-600" title="Isento de IVA (0%) — Art.º 12.º do CIVA">
@@ -20593,7 +20618,7 @@ export class SilaBillingApp {
               }
 
               <!-- Métodos de Pagamento: rótulos completos, sem truncamento, área >= 44px e destaque ativo claro -->
-              <div role="radiogroup" aria-label="Método de pagamento" class="flex flex-wrap gap-1.5">
+              <div role="radiogroup" aria-label="Método de pagamento" class="flex flex-wrap gap-1">
                 ${(isSimple
                   ? (['Dinheiro', 'Multicaixa', 'Transferência', 'Combinado'] as PaymentMethod[])
                   : (['Dinheiro', 'Multicaixa', 'Transferência', 'Crédito', 'Combinado'] as PaymentMethod[])
@@ -20607,7 +20632,7 @@ export class SilaBillingApp {
                       data-action="set-payment"
                       data-value="${m}"
                       title="Pagamento por ${m}"
-                      class="flex-auto min-h-[44px] px-3 text-xs rounded-lg border transition-colors whitespace-nowrap flex items-center justify-center ${
+                      class="flex-auto min-h-[44px] px-2.5 text-xs rounded-lg border transition-colors whitespace-nowrap flex items-center justify-center ${
                         this.paymentMethod === m
                           ? 'bg-blue-600 text-white border-blue-600 font-bold shadow-xs'
                           : 'bg-white text-slate-700 border-slate-200 font-medium hover:bg-slate-100 hover:text-slate-900'
@@ -20618,13 +20643,13 @@ export class SilaBillingApp {
                   .join('')}
               </div>
 
-              <!-- Bloco de Valores em sequência clara: Total a Pagar -> Valor Recebido -> Troco -->
-              <div class="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 tabular-nums">
+              <!-- Bloco de Valores compacto: Total a Pagar -> Valor Recebido -> Troco -->
+              <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 space-y-1.5 tabular-nums">
                 <!-- 1. Total a Pagar -->
                 ${
                   returnCreditApplied > 0
-                    ? `<div class="space-y-1 pb-2 border-b border-slate-100">
-                        <div class="flex justify-between items-baseline text-xs text-slate-600">
+                    ? `<div class="space-y-0.5 pb-1 border-b border-slate-100">
+                        <div class="flex justify-between items-baseline text-[11px] text-slate-600">
                           <span>Total da fatura</span>
                           <span class="font-mono font-semibold">${formatKzNumber(totals.grandTotal)} Kz</span>
                         </div>
@@ -20632,22 +20657,22 @@ export class SilaBillingApp {
                           <span>Crédito devolução (${escapeHtml(this.returnOriginInvoice?.number || '')})</span>
                           <span class="font-mono">-${formatKzNumber(returnCreditApplied)} Kz</span>
                         </div>
-                        <div class="flex justify-between items-baseline pt-1">
+                        <div class="flex justify-between items-baseline pt-0.5">
                           <span class="text-xs font-bold text-slate-900">Total a Pagar</span>
-                          <span class="text-lg font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
+                          <span class="text-base font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
                         </div>
                       </div>`
-                    : `<div class="flex justify-between items-baseline pb-2 border-b border-slate-100">
+                    : `<div class="flex justify-between items-baseline pb-1 border-b border-slate-100">
                         <span class="text-xs font-bold text-slate-900">Total a Pagar</span>
-                        <span class="text-lg font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
+                        <span class="text-base font-bold text-slate-900 font-mono">${formatKzNumber(netPayable)} Kz</span>
                       </div>`
                 }
 
                 <!-- 2. Valor Recebido (adaptado por modalidade) -->
                 ${
                   this.paymentMethod === 'Dinheiro'
-                    ? `<div class="space-y-2">
-                        <div class="flex items-center justify-between gap-3">
+                    ? `<div class="space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
                           <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Kz)</label>
                           <input
                             id="amount-received-input"
@@ -20656,17 +20681,17 @@ export class SilaBillingApp {
                             data-field="amount-received"
                             value="${escapeHtml(this.amountReceivedInput)}"
                             placeholder="${formatKzNumber(netPayable)}"
-                            class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
+                            class="w-36 h-9 px-2.5 bg-slate-50 border border-slate-300 rounded-md text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                           />
                         </div>
                         ${
                           netPayable > 0
-                            ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                            ? `<div class="flex items-center gap-1 overflow-x-auto">
                                 <button
                                   type="button"
                                   data-action="quick-cash"
                                   data-value="${netPayable}"
-                                  class="min-h-[44px] px-3 rounded-lg border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 shrink-0 tabular-nums whitespace-nowrap"
+                                  class="h-8 px-2.5 rounded-md border border-blue-200 bg-blue-50 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 shrink-0 tabular-nums whitespace-nowrap"
                                 >Exato</button>
                                 ${[1000, 2000, 5000, 10000]
                                   .map(
@@ -20675,7 +20700,7 @@ export class SilaBillingApp {
                                       type="button"
                                       data-action="quick-cash"
                                       data-value="${val}"
-                                      class="min-h-[44px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-700 hover:border-blue-600 shrink-0 tabular-nums whitespace-nowrap"
+                                      class="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-700 hover:border-blue-600 shrink-0 tabular-nums whitespace-nowrap"
                                     >${val.toLocaleString('pt-PT')}</button>
                                   `
                                   )
@@ -20685,8 +20710,8 @@ export class SilaBillingApp {
                         }
                       </div>`
                     : this.paymentMethod === 'Multicaixa' || this.paymentMethod === 'Transferência'
-                      ? `<div class="space-y-2">
-                          <div class="flex items-center justify-between gap-3">
+                      ? `<div class="space-y-1.5">
+                          <div class="flex items-center justify-between gap-2">
                             <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Kz)</label>
                             <input
                               id="amount-received-input"
@@ -20695,11 +20720,11 @@ export class SilaBillingApp {
                               data-field="amount-received"
                               value="${escapeHtml(this.amountReceivedInput)}"
                               placeholder="${formatKzNumber(netPayable)}"
-                              class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
+                              class="w-36 h-9 px-2.5 bg-slate-50 border border-slate-300 rounded-md text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                             />
                           </div>
                           <div>
-                            <label for="transfer-ref-input" class="block text-[11px] text-slate-600 mb-1">${
+                            <label for="transfer-ref-input" class="block text-[10.5px] text-slate-600 mb-0.5">${
                               this.paymentMethod === 'Transferência'
                                 ? 'N.º Referência da transferência (opcional)'
                                 : 'N.º Comprovativo TPA (opcional)'
@@ -20711,13 +20736,13 @@ export class SilaBillingApp {
                               data-field="transfer-ref-live"
                               value="${escapeHtml(this.transferReference)}"
                               placeholder="${this.paymentMethod === 'Transferência' ? 'Ex: TRF-984210 / BAI' : 'Ex: TPA-00419'}"
-                              class="w-full h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
+                              class="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
                             />
                           </div>
                         </div>`
                       : this.paymentMethod === 'Crédito'
-                        ? `<div class="space-y-2">
-                            <div class="flex items-center justify-between gap-3">
+                        ? `<div class="space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
                               <label for="amount-received-input" class="text-xs font-medium text-slate-700 shrink-0">Valor Recebido (Entrada Kz)</label>
                               <input
                                 id="amount-received-input"
@@ -20726,7 +20751,7 @@ export class SilaBillingApp {
                                 data-field="amount-received"
                                 value="${escapeHtml(this.amountReceivedInput)}"
                                 placeholder="0,00"
-                                class="w-40 h-11 px-3 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
+                                class="w-36 h-9 px-2.5 bg-slate-50 border border-slate-300 rounded-md text-sm font-mono font-bold text-right text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                               />
                             </div>
                             ${
@@ -20735,7 +20760,7 @@ export class SilaBillingApp {
                                 : ''
                             }
                           </div>`
-                        : `<div class="space-y-2">
+                        : `<div class="space-y-1.5">
                             ${(['Dinheiro', 'Multicaixa', 'Transferência'] as DirectPaymentMethod[])
                               .map(
                                 (m) => `
@@ -20749,13 +20774,13 @@ export class SilaBillingApp {
                                     data-id="${m}"
                                     value="${escapeHtml(this.splitInputs[m])}"
                                     placeholder="0,00"
-                                    class="flex-1 h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-semibold text-right tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
+                                    class="flex-1 h-9 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono font-semibold text-right tabular-nums focus:outline-none focus:border-blue-600 focus:bg-white"
                                   />
                                   <button
                                     type="button"
                                     data-action="fill-split-remainder"
                                     data-value="${m}"
-                                    class="min-h-[44px] px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                                    class="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
                                   >Restante</button>
                                 </div>
                               `
@@ -20768,9 +20793,9 @@ export class SilaBillingApp {
                               data-field="transfer-ref-live"
                               value="${escapeHtml(this.transferReference)}"
                               placeholder="N.º referência transferência / comprovativo TPA (opcional)"
-                              class="w-full h-11 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
+                              class="w-full h-9 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono focus:outline-none focus:border-blue-600 focus:bg-white"
                             />
-                            <div class="flex items-center justify-between text-xs pt-1">
+                            <div class="flex items-center justify-between text-xs pt-0.5">
                               <span class="text-slate-600">Valor Recebido (Soma)</span>
                               <span class="font-mono font-bold text-slate-900">${formatKzNumber(liveInvoice.amountReceived)} Kz</span>
                             </div>
@@ -20778,17 +20803,17 @@ export class SilaBillingApp {
                 }
 
                 <!-- 3. Troco (ou Em Conta Corrente) -->
-                <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                <div class="flex items-center justify-between pt-1 border-t border-slate-100">
                   ${
                     (liveInvoice.amountDue || 0) > 0
                       ? `<span class="text-xs font-semibold text-amber-800">${
                           this.paymentMethod === 'Crédito' ? 'Em Conta Corrente' : 'Valor em Falta'
                         }</span>
-                         <span class="text-base font-bold font-mono text-amber-700">
+                         <span class="text-sm font-bold font-mono text-amber-700">
                            ${formatKzNumber(liveInvoice.amountDue!)} Kz
                          </span>`
                       : `<span class="text-xs font-semibold text-slate-700">Troco</span>
-                         <span class="text-base font-bold font-mono text-emerald-700">
+                         <span class="text-sm font-bold font-mono text-emerald-700">
                            ${formatKzNumber(liveInvoice.changeAmount)} Kz
                          </span>`
                   }
@@ -20809,7 +20834,7 @@ export class SilaBillingApp {
                 const projected = roundKz(selectedCustomerOpenDebt + newDue);
                 if (newDue > 0 && projected > limit) {
                   return `
-                    <div class="p-2 rounded-md border border-red-200 bg-red-50 text-[11px] text-red-700 tabular-nums">
+                    <div class="p-1.5 rounded-md border border-red-200 bg-red-50 text-[11px] text-red-700 tabular-nums">
                       Limite de crédito excedido (${formatKzNumber(limit)} Kz) · Crédito disponível: <strong>${formatKzNumber(available)} Kz</strong>
                     </div>
                   `;
@@ -20827,7 +20852,7 @@ export class SilaBillingApp {
 
               ${
                 isSuspended
-                  ? `<div class="p-2 rounded-md border border-red-200 bg-red-50 text-[11px] text-red-700">
+                  ? `<div class="p-1.5 rounded-md border border-red-200 bg-red-50 text-[11px] text-red-700">
                       Empresa suspensa — novas emissões estão bloqueadas; consulta e reimpressão continuam disponíveis.
                     </div>`
                   : ''
@@ -20838,7 +20863,7 @@ export class SilaBillingApp {
                 const usage = this.getMonthlyInvoiceUsage();
                 if (usage.usedCount < FREE_SOFT_NOTICE_THRESHOLD) return '';
                 return `
-                  <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 pt-0.5 tabular-nums">
+                  <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
                     <span>Movimento mensal: ${usage.usedCount}/${usage.effectiveLimit} documentos</span>
                     <button
                       type="button"
@@ -20854,7 +20879,7 @@ export class SilaBillingApp {
                 this.scannerNotice
                   ? `<div
                       role="${this.scannerNoticeIsError ? 'alert' : 'status'}"
-                      class="p-2 rounded-lg border text-xs font-medium flex items-start justify-between gap-2 ${
+                      class="p-1.5 rounded-lg border text-xs font-medium flex items-start justify-between gap-2 ${
                         this.scannerNoticeIsError
                           ? 'border-red-200 bg-red-50 text-red-800'
                           : 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -20868,14 +20893,14 @@ export class SilaBillingApp {
                         type="button"
                         data-action="clear-scanner-notice"
                         aria-label="Fechar aviso"
-                        class="h-7 w-7 rounded flex items-center justify-center opacity-70 hover:opacity-100 shrink-0"
+                        class="h-6 w-6 rounded flex items-center justify-center opacity-70 hover:opacity-100 shrink-0"
                       >${ICONS.close}</button>
                     </div>`
                   : ''
               }
 
-              <div class="space-y-1.5 pt-1">
-                <div class="flex flex-col-reverse sm:flex-row items-stretch gap-2">
+              <div class="space-y-1 pt-0.5">
+                <div class="flex flex-col-reverse sm:flex-row items-stretch gap-1.5">
                   <button
                     type="button"
                     data-action="emit-invoice"
@@ -20893,7 +20918,7 @@ export class SilaBillingApp {
                     data-value="print"
                     title="Emite o documento fiscal e dispara de imediato a impressão"
                     ${this.cart.length === 0 || this.isEmitting || isSuspended ? 'disabled' : ''}
-                    class="sm:flex-[1.35] min-h-[48px] px-3.5 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm shadow-blue-600/20 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    class="sm:flex-[1.35] min-h-[44px] px-3 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm shadow-blue-600/20 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     ${ICONS.printer}
                     <span>${
@@ -20905,7 +20930,7 @@ export class SilaBillingApp {
                     }</span>
                   </button>
                 </div>
-                <p class="text-[11px] text-slate-600 text-center leading-snug">
+                <p class="text-[10.5px] text-slate-600 text-center leading-tight pr-10 lg:pr-12">
                   Ambos os botões registam e assinam uma única vez na AGT — escolha apenas se pretende imprimir agora.
                 </p>
               </div>
@@ -27335,46 +27360,8 @@ export class SilaBillingApp {
             </div>
           </section>
 
-          <!-- Instalação Universal no Dispositivo (Android, Windows 7/10/11, iPhone/iPad) -->
-          <section class="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div class="space-y-0.5">
-              <h2 class="text-xs font-semibold text-slate-900">Instalação neste Terminal / Telemóvel (PWA Offline)</h2>
-              <p class="text-xs text-slate-500">${
-                this.isInstalled
-                  ? 'Aplicativo já instalado e em execução em modo autónomo neste dispositivo.'
-                  : this.deferredPrompt
-                    ? 'Pronto para instalar com 1 clique no ecrã principal ou área de trabalho.'
-                    : this.isIOS
-                      ? 'Em iPhone e iPad, a Apple exige confirmação manual através do menu Partilhar do Safari.'
-                      : 'Pode instalar pelo menu do navegador (⋮ → Instalar SILA-Billing / Guardar atalho) para abertura direta offline.'
-              }</p>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              ${
-                this.isInstalled
-                  ? `<span class="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">${ICONS.check}<span>Instalado</span></span>`
-                  : this.deferredPrompt
-                    ? `<button
-                        type="button"
-                        data-action="install-pwa"
-                        class="h-9 px-3.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 flex items-center gap-1.5 whitespace-nowrap"
-                      >
-                        ${ICONS.download}
-                        <span>Instalar Aplicativo</span>
-                      </button>`
-                    : this.isIOS
-                      ? `<button
-                          type="button"
-                          data-action="open-ios-guide"
-                          class="h-9 px-3.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
-                        >
-                          ${ICONS.iosShare}
-                          <span>Como instalar no iPhone / iPad</span>
-                        </button>`
-                      : ''
-              }
-            </div>
-          </section>
+          <!-- Instalação Universal no Dispositivo (Android, Windows/macOS, iPhone/iPad) -->
+          ${this.renderSettingsPwaInstallSection()}
 
           <!-- Exportação de Backup JSON e Snapshot de Segurança -->
           <section class="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -27430,27 +27417,105 @@ export class SilaBillingApp {
     `;
   }
 
+  private renderSettingsPwaInstallSection(): string {
+    const snap = pwaInstallManager.getSnapshot();
+    let description =
+      'Pode instalar manualmente pelo menu do navegador para abrir em ecrã próprio e operar offline.';
+    let actionHtml = '';
+
+    if (snap.state === 'RUNNING_IN_APP') {
+      description = 'Aplicação em execução em modo autónomo neste dispositivo.';
+      actionHtml = `<span class="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">${ICONS.check}<span>Instalada (Modo App)</span></span>`;
+    } else if (snap.state === 'INSTALLED_DETECTED') {
+      description =
+        'Aplicação detetada como instalada neste aparelho. Abra diretamente pelo ícone do SILA-Billing.';
+      actionHtml = `<button
+        type="button"
+        data-action="open-install-guide"
+        class="h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold hover:bg-emerald-100 flex items-center gap-1.5 whitespace-nowrap"
+      >
+        ${ICONS.externalLink}
+        <span>Abrir App Instalada</span>
+      </button>`;
+    } else if (snap.state === 'INSTALL_PROMPT_AVAILABLE') {
+      description = 'Pronta para instalar com 1 clique no ecrã principal ou ambiente de trabalho.';
+      actionHtml = `<button
+        type="button"
+        data-action="install-pwa"
+        class="h-9 px-3.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 flex items-center gap-1.5 whitespace-nowrap"
+      >
+        ${ICONS.download}
+        <span>Instalar Aplicação</span>
+      </button>`;
+    } else {
+      if (snap.platform === 'IOS_IN_APP') {
+        description =
+          'Aberta num navegador interno (WhatsApp/Instagram/etc.). Abra no Safari para instalar no iPhone ou iPad.';
+      } else if (snap.platform === 'IOS_CHROME_OR_ALT') {
+        description =
+          'Em Chrome/navegadores alternativos no iPhone ou iPad, use o botão Partilhar da barra de endereço ou abra no Safari.';
+      } else if (snap.platform === 'IOS_SAFARI') {
+        description =
+          'No iPhone e iPad, a instalação é feita através do botão Partilhar do Safari → Adicionar ao Ecrã Principal.';
+      } else if (snap.lastPromptOutcome === 'dismissed') {
+        description =
+          'Pedido automático dispensado. Continue a poder instalar manualmente através do menu do navegador.';
+      } else if (snap.lastPromptOutcome === 'accepted') {
+        description =
+          'Pedido de instalação enviado. Caso tenha desinstalado antes ou ainda não veja o ícone, siga os passos manuais abaixo.';
+      }
+
+      actionHtml = `<button
+        type="button"
+        data-action="open-install-guide"
+        class="h-9 px-3.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+      >
+        ${snap.platform === 'IOS_SAFARI' || snap.platform === 'IOS_CHROME_OR_ALT' ? ICONS.iosShare : ICONS.download}
+        <span>Como Instalar</span>
+      </button>`;
+    }
+
+    return `
+      <section class="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <h2 class="text-xs font-semibold text-slate-900">Instalação neste Terminal / Telemóvel (PWA Offline)</h2>
+          <p class="text-xs text-slate-500">${description}</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          ${actionHtml}
+        </div>
+      </section>
+    `;
+  }
+
   private renderIOSInstallBanner(): string {
-    if (!this.isIOS || this.isInstalled || this.iosBannerDismissed) {
+    const snap = pwaInstallManager.getSnapshot();
+    if (
+      !snap.isIOSFamily ||
+      snap.state === 'RUNNING_IN_APP' ||
+      snap.state === 'INSTALLED_DETECTED' ||
+      this.iosBannerDismissed
+    ) {
       return '';
     }
+
+    const bannerCopy =
+      snap.platform === 'IOS_IN_APP'
+        ? `<span class="font-semibold text-white">Instalar no iPhone:</span> abra primeiro no <strong>Safari</strong> (navegador externo) e adicione ao Ecrã Principal.`
+        : snap.platform === 'IOS_CHROME_OR_ALT'
+          ? `<span class="font-semibold text-white">Instalar no iPhone / iPad:</span> toque em <strong class="text-white">Partilhar</strong> na barra de endereço deste navegador e escolha <strong class="text-white">Adicionar ao Ecrã Principal</strong>.`
+          : `<span class="font-semibold text-white">Instalar no iPhone / iPad:</span> toque em <strong class="text-white">Partilhar</strong> na barra do Safari e escolha <strong class="text-white">Adicionar ao Ecrã Principal</strong>.`;
 
     return `
       <div class="bg-slate-800 border-b border-slate-700 text-slate-100 px-3 py-2 text-xs flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0 leading-snug">
           <span class="text-blue-400 shrink-0">${ICONS.iosShare}</span>
-          <div class="min-w-0">
-            ${
-              this.isIOSInAppBrowser
-                ? `<span class="font-semibold text-white">Instalar no iPhone:</span> abra primeiro no <strong>Safari</strong> e toque em <strong>Partilhar</strong> → <strong>Adicionar ao Ecrã Principal</strong>.`
-                : `<span class="font-semibold text-white">Instalar no iPhone / iPad:</span> toque em <strong class="text-white">Partilhar</strong> na barra do navegador e escolha <strong class="text-white">Adicionar ao Ecrã Principal</strong>.`
-            }
-          </div>
+          <div class="min-w-0">${bannerCopy}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            data-action="open-ios-guide"
+            data-action="open-install-guide"
             class="h-7 px-2.5 rounded bg-slate-700 hover:bg-slate-600 text-[11px] font-semibold text-white whitespace-nowrap transition-colors"
           >Passos</button>
           <button
@@ -27464,45 +27529,78 @@ export class SilaBillingApp {
     `;
   }
 
-  private renderIOSModal(): string {
+  private renderPwaInstallGuideModal(snap: PwaInstallSnapshot): string {
+    const guide = buildPwaInstallGuideContent(snap);
+    const mapGuideIcon = (icon: 'share' | 'plus' | 'check' | 'menu' | 'download' | 'compass') => {
+      switch (icon) {
+        case 'share':
+          return ICONS.iosShare;
+        case 'plus':
+          return ICONS.plusSquare;
+        case 'check':
+          return ICONS.check;
+        case 'menu':
+          return ICONS.menu;
+        case 'download':
+          return ICONS.download;
+        case 'compass':
+        default:
+          return ICONS.externalLink;
+      }
+    };
+
     return `
       <div class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
         <div class="bg-white rounded-xl p-5 max-w-sm w-full space-y-4 border border-slate-200 shadow-lg">
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-sm font-bold text-slate-900">Instalar SILA-Billing no iPhone / iPad</h2>
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900">${escapeHtml(guide.title)}</h2>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">${escapeHtml(guide.subtitle)}</p>
+            </div>
             <button
               type="button"
-              data-action="close-ios-guide"
+              data-action="close-install-guide"
               aria-label="Fechar guia"
-              class="h-7 w-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              class="h-7 w-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
             >${ICONS.close}</button>
           </div>
           ${
-            this.isIOSInAppBrowser
+            guide.warningHtml
               ? `<div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 leading-relaxed">
-                  Está a visualizar dentro de uma aplicação externa. Toque nos três pontos ou no ícone do navegador para <strong>Abrir no Safari</strong> antes de instalar.
+                  ${guide.warningHtml}
                 </div>`
               : ''
           }
           <ol class="space-y-2.5 text-xs text-slate-600 leading-relaxed">
-            <li class="flex items-start gap-2.5">
-              <span class="h-6 w-6 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">${ICONS.iosShare}</span>
-              <span><strong>1.</strong> Toque no botão <strong>Partilhar</strong> na barra inferior ou superior do Safari.</span>
-            </li>
-            <li class="flex items-start gap-2.5">
-              <span class="h-6 w-6 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">${ICONS.plusSquare}</span>
-              <span><strong>2.</strong> Deslize a lista de opções e selecione <strong>Adicionar ao Ecrã Principal</strong>.</span>
-            </li>
-            <li class="flex items-start gap-2.5">
-              <span class="h-6 w-6 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">${ICONS.check}</span>
-              <span><strong>3.</strong> Confirme em <strong>Adicionar</strong> no canto superior direito para abrir o SILA-Billing em ecrã inteiro, inclusive sem internet.</span>
-            </li>
+            ${guide.steps
+              .map(
+                (step) => `<li class="flex items-start gap-2.5">
+                  <span class="h-6 w-6 rounded-md bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">${mapGuideIcon(step.icon)}</span>
+                  <span>${step.textHtml}</span>
+                </li>`
+              )
+              .join('')}
           </ol>
-          <button
-            type="button"
-            data-action="close-ios-guide"
-            class="w-full h-10 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
-          >Entendido</button>
+          <p class="text-[11px] text-slate-400 leading-relaxed">${escapeHtml(guide.footnote)}</p>
+          <div class="flex flex-col gap-2">
+            ${
+              snap.state === 'INSTALL_PROMPT_AVAILABLE'
+                ? `<button
+                    type="button"
+                    data-action="install-pwa"
+                    class="w-full h-10 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    ${ICONS.download}
+                    <span>Instalar Agora</span>
+                  </button>`
+                : ''
+            }
+            <button
+              type="button"
+              data-action="close-install-guide"
+              class="w-full h-10 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+            >Entendido</button>
+          </div>
         </div>
       </div>
     `;
