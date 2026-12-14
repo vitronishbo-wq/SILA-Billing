@@ -773,7 +773,7 @@ export function renderTerminalLockScreen(params: {
                         <button
                           type="submit"
                           ${isSubmitting || lockStatus.locked ? 'disabled' : ''}
-                          class="w-full h-12 rounded-xl sila-lock-cta active:scale-[0.985] disabled:opacity-40 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150"
+                          class="w-full h-12 rounded-xl sila-lock-cta-orange active:scale-[0.985] disabled:opacity-40 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150"
                         >
                           ${ICONS.unlock}
                           <span>${isSubmitting ? 'A verificar...' : 'Desbloquear Terminal'}</span>
