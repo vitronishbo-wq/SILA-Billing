@@ -2018,15 +2018,14 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
       'Escolha manual list deve prevalecer mesmo em dispositivo touch'
     );
 
-    // 3. Selector minimalista Lista / Touch
+    // 3. Selector dropdown compacto Lista / Touch
     const selectorHtml = renderCatalogViewModeSelector('list');
     assert(
-      selectorHtml.includes('data-action="set-catalog-view-mode"') &&
-        selectorHtml.includes('data-value="list"') &&
-        selectorHtml.includes('aria-pressed="true"') &&
-        selectorHtml.includes('data-value="touch"') &&
-        selectorHtml.includes('aria-pressed="false"'),
-      'Selector minimalista deve expor os dois modos (list/touch) com estado aria-pressed consistente'
+      selectorHtml.includes('<select') &&
+        selectorHtml.includes('data-field="catalog-view-mode"') &&
+        selectorHtml.includes('value="list" selected') &&
+        selectorHtml.includes('value="touch"'),
+      'Selector dropdown compacto deve expor os dois modos (list/touch) com opção list selecionada'
     );
 
     // 4. Motor único: mesmos produtos, cart, data-action="add-to-cart" nos dois modos

@@ -12887,6 +12887,21 @@ export class SilaBillingApp {
         this.render();
         break;
       }
+      case 'pos-category': {
+        this.posCategoryFilter = el.value || 'ALL';
+        this.render();
+        break;
+      }
+      case 'catalog-view-mode': {
+        const nextMode: CatalogViewMode | null =
+          el.value === 'list' ? 'list' : el.value === 'touch' ? 'touch' : null;
+        if (nextMode && nextMode !== this.catalogViewMode) {
+          this.catalogViewMode = nextMode;
+          writeCatalogViewModePreference(nextMode);
+          this.render();
+        }
+        break;
+      }
       case 'cart-qty-live': {
         const val = parseFloat(el.value.replace(',', '.'));
         if (!Number.isNaN(val) && val > 0) {
@@ -19195,37 +19210,23 @@ export class SilaBillingApp {
                   : ''
               }
 
-              <!-- Categorias de produtos + selector minimalista Lista / Touch -->
+              <!-- Categorias de produtos + selector dropdown Lista / Touch -->
               <div class="flex items-center justify-between gap-2">
-                <div class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                  <button
-                    type="button"
-                    data-action="pos-category"
-                    data-value="ALL"
-                    class="min-h-[44px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                      this.posCategoryFilter === 'ALL'
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
-                    }"
-                  >Todas · ${activeProducts.length}</button>
-                  ${orderedCategories
-                    .map((cat) => {
-                      const active = this.posCategoryFilter === cat;
-                      const count = categoryCounts.get(cat) || 0;
-                      return `
-                        <button
-                          type="button"
-                          data-action="pos-category"
-                          data-value="${escapeHtml(cat)}"
-                          class="min-h-[44px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                            active
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
-                          }"
-                        >${escapeHtml(cat)} · ${count}</button>
-                      `;
-                    })
-                    .join('')}
+                <div class="flex-1 min-w-0">
+                  <select
+                    aria-label="Filtrar catálogo por categoria"
+                    data-field="pos-category"
+                    class="w-full min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600 truncate"
+                  >
+                    <option value="ALL" ${this.posCategoryFilter === 'ALL' ? 'selected' : ''}>Categoria: Todas (${activeProducts.length})</option>
+                    ${orderedCategories
+                      .map((cat) => {
+                        const active = this.posCategoryFilter === cat;
+                        const count = categoryCounts.get(cat) || 0;
+                        return `<option value="${escapeHtml(cat)}" ${active ? 'selected' : ''}>${escapeHtml(cat)} (${count})</option>`;
+                      })
+                      .join('')}
+                  </select>
                 </div>
                 ${renderCatalogViewModeSelector(this.catalogViewMode)}
               </div>

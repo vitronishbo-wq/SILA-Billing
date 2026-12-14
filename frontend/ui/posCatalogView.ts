@@ -1,6 +1,5 @@
 import { formatKzNumber } from '../../src/core/billingEngine';
 import type { CartDraftItem, Product } from '../../src/core/types';
-import { ICONS } from './icons';
 
 export type CatalogViewMode = 'list' | 'touch';
 
@@ -91,35 +90,16 @@ export function writeCatalogViewModePreference(
 
 export function renderCatalogViewModeSelector(mode: CatalogViewMode): string {
   return `
-    <div
-      class="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/80 shrink-0"
-      role="group"
-      aria-label="Modo de visualização do catálogo"
-    >
-      <button
-        type="button"
-        data-action="set-catalog-view-mode"
-        data-value="list"
-        aria-pressed="${mode === 'list' ? 'true' : 'false'}"
-        title="Lista compacta (rato / estilo Excel)"
-        class="min-h-[44px] px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-          mode === 'list'
-            ? 'bg-white text-slate-900 shadow-xs font-semibold'
-            : 'text-slate-600 hover:text-slate-900'
-        }"
-      >${ICONS.listRows}<span class="hidden sm:inline">Lista</span></button>
-      <button
-        type="button"
-        data-action="set-catalog-view-mode"
-        data-value="touch"
-        aria-pressed="${mode === 'touch' ? 'true' : 'false'}"
-        title="Grelha tátil com fotos grandes (Touch)"
-        class="min-h-[44px] px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-          mode === 'touch'
-            ? 'bg-white text-slate-900 shadow-xs font-semibold'
-            : 'text-slate-600 hover:text-slate-900'
-        }"
-      >${ICONS.gridCards}<span class="hidden sm:inline">Touch</span></button>
+    <div class="shrink-0">
+      <select
+        aria-label="Modo de visualização do catálogo"
+        data-field="catalog-view-mode"
+        title="Modo de visualização do catálogo (Lista compacta ou Touch com fotos)"
+        class="min-h-[44px] h-11 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-600"
+      >
+        <option value="list" ${mode === 'list' ? 'selected' : ''}>Vista: Lista</option>
+        <option value="touch" ${mode === 'touch' ? 'selected' : ''}>Vista: Touch (Fotos)</option>
+      </select>
     </div>
   `;
 }
