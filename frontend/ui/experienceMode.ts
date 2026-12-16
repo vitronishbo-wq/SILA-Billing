@@ -1,4 +1,4 @@
-export type UiExperienceMode = 'SIMPLE' | 'PRO' | 'ADVANCED';
+export type UiExperienceMode = 'SIMPLE' | 'PRO' | 'ADVANCED' | 'ACCOUNTANT';
 
 export type ExperienceNavModule =
   | 'NEW_POS'
@@ -33,7 +33,7 @@ export const UI_EXPERIENCE_MODES: ReadonlyArray<ExperienceModeMeta> = [
     id: 'SIMPLE',
     label: 'Simples',
     shortLabel: 'Simples',
-    description: 'Venda directa limpa: catálogo, carrinho essencial, total e pagamento.',
+    description: 'Venda directa limpa: carrinho essencial, total e pagamento.',
   },
   {
     id: 'PRO',
@@ -46,6 +46,12 @@ export const UI_EXPERIENCE_MODES: ReadonlyArray<ExperienceModeMeta> = [
     label: 'Avançado',
     shortLabel: 'Avançado',
     description: 'Acesso completo a relatórios, gestão fiscal, utilizadores e configurações.',
+  },
+  {
+    id: 'ACCOUNTANT',
+    label: 'Contabilista',
+    shortLabel: 'Contabilista',
+    description: 'Carteira fiscal, apuramento de IVA, documentos anulados, auditoria e SAF-T (AO).',
   },
 ];
 
@@ -61,24 +67,31 @@ function getDefaultStorage(): StorageLike | null {
 }
 
 export function normalizeUiExperienceMode(value: unknown): UiExperienceMode {
-  if (value === 'SIMPLE' || value === 'PRO' || value === 'ADVANCED') {
+  if (value === 'SIMPLE' || value === 'PRO' || value === 'ADVANCED' || value === 'ACCOUNTANT') {
     return value;
   }
   return 'PRO';
 }
 
 export function getAvailableUiExperienceModes(
-  allowAdvanced = true
+  allowAdvanced = true,
+  allowAccountant = true
 ): ReadonlyArray<ExperienceModeMeta> {
-  return allowAdvanced
-    ? UI_EXPERIENCE_MODES
-    : UI_EXPERIENCE_MODES.filter((m) => m.id !== 'ADVANCED');
+  return UI_EXPERIENCE_MODES.filter((m) => {
+    if (m.id === 'ADVANCED' && !allowAdvanced) return false;
+    if (m.id === 'ACCOUNTANT' && !allowAccountant) return false;
+    return true;
+  });
 }
 
 export function coerceExperienceModeForPermissions(
   mode: UiExperienceMode,
-  allowAdvanced: boolean
+  allowAdvanced: boolean,
+  allowAccountant = true
 ): UiExperienceMode {
+  if (!allowAccountant && mode === 'ACCOUNTANT') {
+    return allowAdvanced ? 'ADVANCED' : 'PRO';
+  }
   if (!allowAdvanced && mode === 'ADVANCED') {
     return 'PRO';
   }
@@ -89,7 +102,7 @@ export function readUiExperienceModePreference(storage?: StorageLike | null): Ui
   const store = storage !== undefined ? storage : getDefaultStorage();
   try {
     const raw = store?.getItem(UI_EXPERIENCE_MODE_STORAGE_KEY);
-    if (raw === 'SIMPLE' || raw === 'PRO' || raw === 'ADVANCED') {
+    if (raw === 'SIMPLE' || raw === 'PRO' || raw === 'ADVANCED' || raw === 'ACCOUNTANT') {
       return raw;
     }
   } catch {
@@ -102,7 +115,7 @@ export function writeUiExperienceModePreference(
   mode: UiExperienceMode,
   storage?: StorageLike | null
 ): void {
-  if (mode !== 'SIMPLE' && mode !== 'PRO' && mode !== 'ADVANCED') return;
+  if (mode !== 'SIMPLE' && mode !== 'PRO' && mode !== 'ADVANCED' && mode !== 'ACCOUNTANT') return;
   const store = storage !== undefined ? storage : getDefaultStorage();
   try {
     store?.setItem(UI_EXPERIENCE_MODE_STORAGE_KEY, mode);
@@ -123,7 +136,7 @@ export function isModuleVisibleInExperienceMode(
   mod: ExperienceNavModule,
   mode: UiExperienceMode
 ): boolean {
-  if (mode === 'ADVANCED') {
+  if (mode === 'ADVANCED' || mode === 'ACCOUNTANT') {
     return true;
   }
   if (mode === 'SIMPLE') {
@@ -143,21 +156,27 @@ export function isModuleVisibleInExperienceMode(
 
 /**
  * Seletor compacto único (<select>) para o modo de experiência da interface.
- * Mostra a opção "Avançado" apenas quando o operador desbloqueado possui permissões avançadas.
+ * Inclui "Avançado" e "Contabilista" apenas quando o operador possui as respetivas permissões.
  */
 export function renderExperienceModeSelector(params: {
   mode: UiExperienceMode;
   variant: 'header' | 'mobile-card';
   allowAdvanced?: boolean;
+  allowAccountant?: boolean;
 }): string {
   const allowAdvanced = params.allowAdvanced !== false;
-  const effectiveMode = coerceExperienceModeForPermissions(params.mode, allowAdvanced);
-  const options = getAvailableUiExperienceModes(allowAdvanced);
+  const allowAccountant = params.allowAccountant !== false;
+  const effectiveMode = coerceExperienceModeForPermissions(
+    params.mode,
+    allowAdvanced,
+    allowAccountant
+  );
+  const options = getAvailableUiExperienceModes(allowAdvanced, allowAccountant);
   const meta = getExperienceModeMeta(effectiveMode);
 
   if (params.variant === 'mobile-card') {
     return `
-      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 space-y-2">
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
           <label for="mobile-ui-experience-select" class="text-xs font-semibold text-slate-200">
             Modo de Interface

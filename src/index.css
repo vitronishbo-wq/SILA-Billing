@@ -162,10 +162,10 @@
     88% { transform: translateX(2px); }
   }
 
-  /* POS Carrinho: altura mínima garantida, linha compacta sem buracos e destaque 1.2s no último item */
+  /* POS Carrinho: altura adaptativa sem vazio branco acima dos descontos e scroll suave */
   .sila-pos-cart-list {
-    flex: 1 1 auto;
-    min-height: 220px;
+    flex: 0 1 auto;
+    max-height: clamp(190px, 38vh, 420px);
     overflow-y: auto;
   }
 

@@ -2652,7 +2652,7 @@ export async function runPhase5ValidationTests(): Promise<{ passed: number; tota
     });
     assert(
       ownerLockHtml.includes('data-action="lock-owner-recovery-open"') &&
-        ownerLockHtml.includes('Esqueceu o PIN do Proprietário?'),
+        ownerLockHtml.includes('Esqueceu o PIN?'),
       'Proprietário com PIN configurado deve ver acesso discreto para recuperação por Google'
     );
 

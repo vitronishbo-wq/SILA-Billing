@@ -492,14 +492,11 @@ export function renderMobileFinancialIntelligenceSection(
   const cashHeadline = formatCashVarianceHeadline(varianceTarget);
 
   return `
-    <section class="bg-slate-900/85 border border-slate-800/90 rounded-2xl p-3.5 flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <h3 class="text-sm font-bold text-white flex items-center gap-1.5">
-            <span class="text-blue-400">${ICONS.trendingUp}</span>
-            <span>Pulso Financeiro</span>
-          </h3>
-          <span class="text-[11px] text-slate-300 block">Respostas imediatas no telemóvel</span>
+    <section class="rounded-xl bg-slate-900/80 border border-slate-800 divide-y divide-slate-800/80 overflow-hidden">
+      <div class="px-3 py-2.5 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="text-blue-400 shrink-0">${ICONS.trendingUp}</span>
+          <h3 class="text-xs font-semibold text-white truncate">Pulso Financeiro</h3>
         </div>
         ${
           opts.canShareDailyWhatsApp
@@ -507,7 +504,7 @@ export function renderMobileFinancialIntelligenceSection(
                 type="button"
                 data-action="whatsapp-daily-summary"
                 title="Enviar resumo diário ao proprietário via WhatsApp"
-                class="min-h-[44px] px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-700/60 text-emerald-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-colors whitespace-nowrap shrink-0"
+                class="min-h-[36px] px-2.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600 border border-emerald-700/50 text-emerald-300 hover:text-white text-[11px] font-semibold flex items-center gap-1.5 active:scale-95 transition-colors whitespace-nowrap shrink-0"
               >
                 ${ICONS.whatsapp}
                 <span>WhatsApp</span>
@@ -517,15 +514,15 @@ export function renderMobileFinancialIntelligenceSection(
       </div>
 
       <!-- 1 e 2: Quanto vendi hoje e quanto recebi efectivamente -->
-      <div class="grid grid-cols-2 gap-2.5">
-        <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-          <span class="text-[11px] text-slate-300 block">1. Quanto vendi hoje?</span>
-          <span class="text-sm font-bold text-white font-mono tabular-nums block mt-0.5">${formatKzNumber(snap.soldToday.grossTotal)} Kz</span>
-          <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5">${snap.soldToday.docCount} ${snap.soldToday.docCount === 1 ? 'venda' : 'vendas'} · Média ${formatKzNumber(snap.soldToday.averageTicket)}</span>
+      <div class="grid grid-cols-2 divide-x divide-slate-800/80">
+        <div class="p-3 min-w-0">
+          <span class="text-[11px] text-slate-400 block">1. Quanto vendi hoje?</span>
+          <span class="text-sm font-bold text-white font-mono tabular-nums block mt-0.5 truncate">${formatKzNumber(snap.soldToday.grossTotal)} Kz</span>
+          <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5 truncate">${snap.soldToday.docCount} ${snap.soldToday.docCount === 1 ? 'venda' : 'vendas'} · Média ${formatKzNumber(snap.soldToday.averageTicket)}</span>
         </div>
-        <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-          <span class="text-[11px] text-slate-300 block">2. Recebi efectivamente</span>
-          <span class="text-sm font-bold text-emerald-400 font-mono tabular-nums block mt-0.5">${formatKzNumber(snap.collectedToday.totalReceived)} Kz</span>
+        <div class="p-3 min-w-0">
+          <span class="text-[11px] text-slate-400 block">2. Recebi efectivamente</span>
+          <span class="text-sm font-bold text-emerald-400 font-mono tabular-nums block mt-0.5 truncate">${formatKzNumber(snap.collectedToday.totalReceived)} Kz</span>
           <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5 truncate">Dinheiro ${formatKzNumber(snap.collectedToday.byMethod.Dinheiro)} · Multicaixa ${formatKzNumber(snap.collectedToday.byMethod.Multicaixa)}</span>
         </div>
       </div>
@@ -533,13 +530,13 @@ export function renderMobileFinancialIntelligenceSection(
       <!-- 3: Quanto tenho por receber? -->
       ${
         snap.receivables.restricted
-          ? `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
-              <span class="text-[11px] text-slate-300 block">3. Quanto tenho por receber?</span>
-              <span class="text-xs font-medium text-slate-400 block mt-1">Acesso restrito</span>
+          ? `<div class="px-3 py-2.5">
+              <span class="text-[11px] text-slate-400 block">3. Quanto tenho por receber?</span>
+              <span class="text-xs font-medium text-slate-400 block mt-0.5">Acesso restrito</span>
             </div>`
-          : `<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80 flex items-center justify-between gap-2">
+          : `<div class="px-3 py-2.5 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <span class="text-[11px] text-slate-300 block">3. Quanto tenho por receber?</span>
+                <span class="text-[11px] text-slate-400 block">3. Quanto tenho por receber?</span>
                 <span class="text-sm font-bold font-mono tabular-nums block mt-0.5 ${
                   snap.receivables.totalDue > 0 ? 'text-amber-400' : 'text-slate-200'
                 }">${formatKzNumber(snap.receivables.totalDue)} Kz</span>
@@ -548,81 +545,74 @@ export function renderMobileFinancialIntelligenceSection(
             </div>`
       }
 
-      <!-- 4, 5, 6 e 7 em ordem sequencial estrita -->
-      <div class="divide-y divide-slate-800/80 border-t border-slate-800/80 text-xs">
-        <!-- 4. Produtos mais vendidos -->
-        <div class="py-2 flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <span class="text-[11px] text-slate-300 block">4. Produtos mais vendidos (${escapeHtml(topScope)})</span>
-            ${
-              topList.length === 0
-                ? `<span class="text-slate-400 text-xs">Sem vendas ainda</span>`
-                : `<span class="text-slate-100 font-medium block truncate">${topList
-                    .slice(0, 2)
-                    .map((i) => `${escapeHtml(i.name)} (${formatKzNumber(i.qty)})`)
-                    .join(' · ')}</span>`
-            }
-          </div>
-        </div>
-
-        <!-- 5. Quais estão a acabar? -->
+      <!-- 4. Produtos mais vendidos -->
+      <div class="px-3 py-2.5">
+        <span class="text-[11px] text-slate-400 block">4. Produtos mais vendidos (${escapeHtml(topScope)})</span>
         ${
-          snap.lowStock.restricted
-            ? ''
-            : `<div class="py-2 flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <span class="text-[11px] text-slate-300 block">5. Quais estão a acabar?</span>
-                  ${
-                    snap.lowStock.urgentItems.length === 0
-                      ? `<span class="text-emerald-400 font-medium text-xs">Stock saudável</span>`
-                      : `<span class="text-amber-300 font-medium block truncate">${snap.lowStock.urgentItems
-                          .slice(0, 2)
-                          .map((s) => `${escapeHtml(s.name)} (${formatKzNumber(s.stockQty)})`)
-                          .join(' · ')}</span>`
-                  }
-                </div>
-                ${
-                  opts.canAccessProducts
-                    ? `<button
-                        type="button"
-                        data-action="mobile-go-products"
-                        class="min-h-[44px] px-2.5 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0"
-                      >Ver stock</button>`
-                    : ''
-                }
-              </div>`
-        }
-
-        <!-- 6. Margem estimada -->
-        ${
-          snap.estimatedMargin.restricted
-            ? `<div class="py-2">
-                <span class="text-[11px] text-slate-300 block">6. Margem estimada</span>
-                <span class="text-xs font-medium text-slate-400 block mt-0.5">Protegido para este operador</span>
-              </div>`
-            : `<div class="py-2 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-slate-300">6. Margem estimada</span>
-                ${
-                  activeMargin && activeMargin.data.estimatedMarginPct !== null
-                    ? `<span class="text-xs font-bold text-emerald-400 font-mono tabular-nums">${formatKzNumber(activeMargin.data.estimatedMarginPct)}% (${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz)</span>`
-                    : `<span class="text-xs font-medium text-slate-400">Sem custo registado</span>`
-                }
-              </div>`
-        }
-
-        <!-- 7. Esperado vs. Contado (Caixa) -->
-        ${
-          snap.cashDifference.restricted
-            ? ''
-            : `<div class="pt-2 flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <span class="text-[11px] text-slate-300 block">7. Esperado vs. Contado (Caixa)</span>
-                  <span class="font-bold font-mono tabular-nums ${cashHeadline.toneClassDark}">${escapeHtml(cashHeadline.valueText)}</span>
-                  <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5">${escapeHtml(cashHeadline.detailText)}</span>
-                </div>
-              </div>`
+          topList.length === 0
+            ? `<span class="text-slate-400 text-xs block mt-0.5">Sem vendas ainda</span>`
+            : `<span class="text-slate-100 text-xs font-medium block truncate mt-0.5">${topList
+                .slice(0, 2)
+                .map((i) => `${escapeHtml(i.name)} (${formatKzNumber(i.qty)})`)
+                .join(' · ')}</span>`
         }
       </div>
+
+      <!-- 5. Quais estão a acabar? -->
+      ${
+        snap.lowStock.restricted
+          ? ''
+          : `<div class="px-3 py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <span class="text-[11px] text-slate-400 block">5. Quais estão a acabar?</span>
+                ${
+                  snap.lowStock.urgentItems.length === 0
+                    ? `<span class="text-emerald-400 font-medium text-xs block mt-0.5">Stock saudável</span>`
+                    : `<span class="text-amber-300 font-medium text-xs block truncate mt-0.5">${snap.lowStock.urgentItems
+                        .slice(0, 2)
+                        .map((s) => `${escapeHtml(s.name)} (${formatKzNumber(s.stockQty)})`)
+                        .join(' · ')}</span>`
+                }
+              </div>
+              ${
+                opts.canAccessProducts
+                  ? `<button
+                      type="button"
+                      data-action="mobile-go-products"
+                      class="min-h-[40px] px-2 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0"
+                    >Ver stock</button>`
+                  : ''
+              }
+            </div>`
+      }
+
+      <!-- 6. Margem estimada -->
+      ${
+        snap.estimatedMargin.restricted
+          ? `<div class="px-3 py-2.5">
+              <span class="text-[11px] text-slate-400 block">6. Margem estimada</span>
+              <span class="text-xs font-medium text-slate-400 block mt-0.5">Protegido para este operador</span>
+            </div>`
+          : `<div class="px-3 py-2.5 flex items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-400">6. Margem estimada</span>
+              ${
+                activeMargin && activeMargin.data.estimatedMarginPct !== null
+                  ? `<span class="text-xs font-bold text-emerald-400 font-mono tabular-nums">${formatKzNumber(activeMargin.data.estimatedMarginPct)}% (${formatKzNumber(activeMargin.data.estimatedProfitKz)} Kz)</span>`
+                  : `<span class="text-xs font-medium text-slate-400">Sem custo registado</span>`
+              }
+            </div>`
+      }
+
+      <!-- 7. Esperado vs. Contado (Caixa) -->
+      ${
+        snap.cashDifference.restricted
+          ? ''
+          : `<div class="px-3 py-2.5">
+              <span class="text-[11px] text-slate-400 block">7. Esperado vs. Contado (Caixa)</span>
+              <span class="text-xs font-bold font-mono tabular-nums block mt-0.5 ${cashHeadline.toneClassDark}">${escapeHtml(cashHeadline.valueText)}</span>
+              <span class="text-[11px] text-slate-400 font-mono tabular-nums block mt-0.5">${escapeHtml(cashHeadline.detailText)}</span>
+            </div>`
+      }
     </section>
   `;
 }

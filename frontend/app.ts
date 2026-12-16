@@ -241,6 +241,12 @@ import {
   pwaInstallManager,
   type PwaInstallSnapshot,
 } from './services/pwaInstallManager';
+import {
+  clearTerminalSessionUnlock,
+  readTerminalSessionUnlock,
+  saveTerminalSessionUnlock,
+  touchTerminalSessionUnlock,
+} from './services/terminalSessionCache';
 import { renderGeometricWatermarkLayer, renderSilaGeometricMark } from './ui/brandIdentity';
 import { ICONS } from './ui/icons';
 
@@ -365,6 +371,11 @@ export interface PreloadedAppBootState {
   unlockedOwnerCloudMember?: CompanyMember | null;
   runInitialCloudAuthSync?: boolean;
   lockSelectedMemberId?: string | null;
+  lockPinInput?: string;
+  lockPinConfirmInput?: string;
+  lockErrorMessage?: string | null;
+  lockReasonMessage?: string | null;
+  preserveLockPinFocus?: boolean;
 }
 import {
   renderMobileOperationalView,
@@ -1305,11 +1316,39 @@ export class SilaBillingApp {
           }
           this.enforceModulePermission();
           this.touchActivity();
+          if (this.activeCompany.id) {
+            saveTerminalSessionUnlock(this.activeCompany.id, unlocked.id);
+          }
+        }
+      } else {
+        if (typeof preloaded.lockPinInput === 'string' && preloaded.lockPinInput.length > 0) {
+          this.lockPinInput = preloaded.lockPinInput.replace(/\D/g, '').slice(0, 6);
+        }
+        if (
+          typeof preloaded.lockPinConfirmInput === 'string' &&
+          preloaded.lockPinConfirmInput.length > 0
+        ) {
+          this.lockPinConfirmInput = preloaded.lockPinConfirmInput.replace(/\D/g, '').slice(0, 6);
+        }
+        if (preloaded.lockErrorMessage) {
+          this.lockErrorMessage = preloaded.lockErrorMessage;
+        }
+        if (preloaded.lockReasonMessage) {
+          this.lockReasonMessage = preloaded.lockReasonMessage;
         }
       }
 
       this.isBooting = false;
       this.render();
+      if (this.isTerminalLocked() && preloaded.preserveLockPinFocus) {
+        const pinEl = document.getElementById(
+          'terminal-unlock-pin-input'
+        ) as HTMLInputElement | null;
+        if (pinEl && !pinEl.disabled) {
+          pinEl.focus();
+          this.snapUnlockPinCaretToEnd(pinEl);
+        }
+      }
       this.refreshBackendHealth();
 
       // Pré-aquece renderer POS/A4 offline sem bloquear o desbloqueio
@@ -1359,6 +1398,26 @@ export class SilaBillingApp {
       try {
         const data = await bootstrapLocalStore(undefined, this.getViewerIdentity());
         this.applyWorkspaceBundle(data);
+        if (!this.requiresCompanyOnboarding && this.activeCompany.id) {
+          const restoredMemberId = readTerminalSessionUnlock(
+            this.activeCompany.id,
+            this.settings.inactivityLockMinutes
+          );
+          const restored = restoredMemberId
+            ? this.members.find(
+                (m) => m.id === restoredMemberId && resolveMemberStatus(m) === 'active'
+              ) || null
+            : null;
+          if (restored) {
+            this.terminalUnlockedMemberId = restored.id;
+            this.operator = restored.displayName.slice(0, 32) || this.operator;
+            if (restored.authorizedCashiers && restored.authorizedCashiers.length > 0) {
+              this.cashier = restored.authorizedCashiers[0]!;
+            }
+            this.enforceModulePermission();
+            this.touchActivity();
+          }
+        }
         this.dbBootError = null;
       } catch (err) {
         this.dbBootError = formatStorageErrorPt(err, 'os dados iniciais do terminal');
@@ -1389,6 +1448,7 @@ export class SilaBillingApp {
         this.adminAuditLogs = [];
         this.supportCompanyId = null;
         this.terminalUnlockedMemberId = null;
+        clearTerminalSessionUnlock();
         this.lockPinInput = '';
         this.lockErrorMessage = null;
         this.lockOwnerRecoveryStep = 'NONE';
@@ -1417,11 +1477,65 @@ export class SilaBillingApp {
               await localDb.saveCompany(cloudComp);
             }
           }
+          const prevCompanyId = this.activeCompany.id;
+          const prevUnlockedMemberId = this.terminalUnlockedMemberId;
+          const prevLockSelectedMemberId = this.lockSelectedMemberId;
+          const prevLockPinInput = this.lockPinInput;
+          const prevLockPinConfirmInput = this.lockPinConfirmInput;
+          const prevLockErrorMessage = this.lockErrorMessage;
+          const prevLockReasonMessage = this.lockReasonMessage;
+          const prevLockOwnerRecoveryStep = this.lockOwnerRecoveryStep;
+          const prevLockPinFocused =
+            typeof document !== 'undefined' &&
+            document.activeElement?.id === 'terminal-unlock-pin-input';
+
           const scopedBundle = await loadCompanyWorkspace(
             this.activeCompany.id,
             this.getViewerIdentity()
           );
           this.applyWorkspaceBundle(scopedBundle);
+
+          if (
+            prevCompanyId &&
+            scopedBundle.activeCompany.id === prevCompanyId &&
+            !this.requiresCompanyOnboarding
+          ) {
+            const stillUnlockedMember = prevUnlockedMemberId
+              ? this.members.find(
+                  (m) => m.id === prevUnlockedMemberId && resolveMemberStatus(m) === 'active'
+                ) || null
+              : null;
+            if (stillUnlockedMember) {
+              this.terminalUnlockedMemberId = stillUnlockedMember.id;
+              this.enforceModulePermission();
+              this.touchActivity();
+            } else {
+              if (
+                prevLockSelectedMemberId &&
+                this.members.some(
+                  (m) => m.id === prevLockSelectedMemberId && resolveMemberStatus(m) === 'active'
+                )
+              ) {
+                this.lockSelectedMemberId = prevLockSelectedMemberId;
+              }
+              if (prevLockPinInput) {
+                this.lockPinInput = prevLockPinInput;
+              }
+              if (prevLockPinConfirmInput) {
+                this.lockPinConfirmInput = prevLockPinConfirmInput;
+              }
+              if (prevLockErrorMessage) {
+                this.lockErrorMessage = prevLockErrorMessage;
+              }
+              if (prevLockReasonMessage) {
+                this.lockReasonMessage = prevLockReasonMessage;
+              }
+              if (prevLockOwnerRecoveryStep !== 'NONE') {
+                this.lockOwnerRecoveryStep = prevLockOwnerRecoveryStep;
+              }
+            }
+          }
+
           if (this.activeCompany.id && !this.requiresCompanyOnboarding) {
             void this.appendSecurityAuditEvent({
               action: 'LOGIN',
@@ -1431,12 +1545,24 @@ export class SilaBillingApp {
               outcome: 'allowed',
             });
           }
+
+          this.render();
+          if (this.isTerminalLocked() && prevLockPinFocused) {
+            const pinEl = document.getElementById(
+              'terminal-unlock-pin-input'
+            ) as HTMLInputElement | null;
+            if (pinEl && !pinEl.disabled) {
+              pinEl.focus();
+              this.snapUnlockPinCaretToEnd(pinEl);
+            }
+          }
         } catch {
           // Mantém workspace seguro
+          this.render();
         }
+      } else {
+        this.render();
       }
-
-      this.render();
       if (this.isOnline) {
         if (this.showMasterAdminModal) {
           void this.refreshMasterAdminData();
@@ -1450,6 +1576,29 @@ export class SilaBillingApp {
         }
       }
     });
+  }
+
+  public applyBootUnlockIfLocked(memberId: string): void {
+    if (!memberId || this.terminalUnlockedMemberId) return;
+    const unlocked =
+      this.members.find((m) => m.id === memberId && resolveMemberStatus(m) === 'active') || null;
+    if (!unlocked) return;
+    this.terminalUnlockedMemberId = unlocked.id;
+    this.lockPinInput = '';
+    this.lockPinConfirmInput = '';
+    this.lockErrorMessage = null;
+    this.lockReasonMessage = null;
+    this.isUnlockingTerminal = false;
+    this.operator = unlocked.displayName.slice(0, 32) || this.operator;
+    if (unlocked.authorizedCashiers && unlocked.authorizedCashiers.length > 0) {
+      this.cashier = unlocked.authorizedCashiers[0]!;
+    }
+    if (this.activeCompany.id) {
+      saveTerminalSessionUnlock(this.activeCompany.id, unlocked.id);
+    }
+    this.enforceModulePermission();
+    this.touchActivity();
+    this.render();
   }
 
   public async triggerDeferredAction(deferred: DeferredBootAction): Promise<void> {
@@ -2054,7 +2203,8 @@ export class SilaBillingApp {
   private getEffectiveUiExperienceMode(): UiExperienceMode {
     return coerceExperienceModeForPermissions(
       this.uiExperienceMode,
-      this.canUseAdvancedExperienceMode()
+      this.canUseAdvancedExperienceMode(),
+      this.canAccessModule('ACCOUNTANT')
     );
   }
 
@@ -2067,13 +2217,27 @@ export class SilaBillingApp {
 
   private setUiExperienceMode(requestedMode: UiExperienceMode): void {
     const allowAdvanced = this.canUseAdvancedExperienceMode();
-    const nextMode = coerceExperienceModeForPermissions(requestedMode, allowAdvanced);
+    const allowAccountant = this.canAccessModule('ACCOUNTANT');
+    const nextMode = coerceExperienceModeForPermissions(
+      requestedMode,
+      allowAdvanced,
+      allowAccountant
+    );
     if (!allowAdvanced && requestedMode === 'ADVANCED') {
       void this.appendSecurityAuditEvent({
         action: 'ACCESS_DENIED',
         targetType: 'ui_mode',
         targetId: 'ADVANCED',
         summary: 'Tentativa de ativar Modo Avançado sem permissões administrativas/financeiras.',
+        outcome: 'denied',
+      });
+    }
+    if (!allowAccountant && requestedMode === 'ACCOUNTANT') {
+      void this.appendSecurityAuditEvent({
+        action: 'ACCESS_DENIED',
+        targetType: 'ui_mode',
+        targetId: 'ACCOUNTANT',
+        summary: 'Tentativa de ativar Vista Contabilista sem permissões contabilísticas.',
         outcome: 'denied',
       });
     }
@@ -2086,7 +2250,19 @@ export class SilaBillingApp {
     this.showHeaderUtilitiesMenu = false;
     this.showPosActionsMenu = false;
     this.showPosCashMenu = false;
-    if (!isModuleVisibleInExperienceMode(this.activeModule, nextMode)) {
+    if (nextMode === 'ACCOUNTANT' && allowAccountant) {
+      this.activeModule = 'ACCOUNTANT';
+      if (!this.forceDesktopView) {
+        this.forceDesktopView = true;
+      }
+      void this.ensureAccountantBundle().then(() => {
+        if (this.activeModule === 'ACCOUNTANT') this.render();
+      });
+      void this.refreshAccountantPortfolio();
+    } else if (
+      this.activeModule === 'ACCOUNTANT' ||
+      !isModuleVisibleInExperienceMode(this.activeModule, nextMode)
+    ) {
       this.activeModule = this.getFirstAllowedModuleForMode(nextMode);
       if (this.activeModule === 'NEW_POS') this.previewFormat = 'POS';
       else if (this.activeModule === 'NEW_A4') this.previewFormat = 'A4';
@@ -2144,6 +2320,9 @@ export class SilaBillingApp {
 
   private touchActivity(): void {
     this.lastUserActivityMs = Date.now();
+    if (this.activeCompany.id && this.terminalUnlockedMemberId) {
+      touchTerminalSessionUnlock(this.activeCompany.id, this.terminalUnlockedMemberId);
+    }
   }
 
   private lockTerminal(reason?: string, showUiBanner = true): void {
@@ -2157,6 +2336,7 @@ export class SilaBillingApp {
         outcome: 'allowed',
       });
     }
+    clearTerminalSessionUnlock();
     this.terminalUnlockedMemberId = null;
     this.lockPinInput = '';
     this.lockPinConfirmInput = '';
@@ -2413,9 +2593,7 @@ export class SilaBillingApp {
 
   private canEditCartUnitPrice(): boolean {
     if (this.isCompanySuspended()) return false;
-    if (this.hasPerm('pos_price_edit')) return true;
-    const role = this.getEffectiveRole();
-    return role === 'cashier' && Boolean(this.settings.allowCashierPriceEdit);
+    return this.getEffectiveRole() === 'owner';
   }
 
   private getCustomerOpenDebt(customerId: string): number {
@@ -3841,9 +4019,18 @@ export class SilaBillingApp {
     return !this.isCompanySuspended() && (this.hasPerm('master_edit') || this.hasPerm('settings_manage'));
   }
 
+  private canManageDocumentReturns(): boolean {
+    if (this.isCompanySuspended()) return false;
+    const role = this.getEffectiveRole();
+    if (role === 'owner') return true;
+    return role === 'manager' && this.hasPerm('credit_note_issue');
+  }
+
   private canCancelInvoices(): boolean {
     if (this.isCompanySuspended()) return false;
-    return this.hasPerm('invoice_cancel') || this.hasPerm('credit_note_issue');
+    const role = this.getEffectiveRole();
+    if (role === 'owner') return true;
+    return role === 'manager' && (this.hasPerm('invoice_cancel') || this.hasPerm('credit_note_issue'));
   }
 
   // ==================== 10. SEGURANÇA E CONTROLO OPERACIONAL ====================
@@ -4574,6 +4761,7 @@ export class SilaBillingApp {
 
   private async switchActiveCompany(companyId: string): Promise<void> {
     if (!companyId) return;
+    clearTerminalSessionUnlock();
     await this.flushDraftNow();
     const bundle = await loadCompanyWorkspace(companyId, this.getViewerIdentity());
     this.applyWorkspaceBundle(bundle);
@@ -4984,7 +5172,6 @@ export class SilaBillingApp {
 
     window.addEventListener('pagehide', () => {
       void this.flushDraftNow();
-      this.terminalUnlockedMemberId = null;
     });
 
     // Controlo de inactividade para bloqueio automático do terminal partilhado
@@ -5016,7 +5203,19 @@ export class SilaBillingApp {
     }, 15_000);
 
     // Event Delegation Centralizada + Atalhos Globais / Leitor de Código de Barras
-    this.root.addEventListener('click', (e) => this.handleClick(e));
+    this.root.addEventListener('click', (e) => {
+      const rawEl = e.target as HTMLElement | null;
+      if (rawEl?.id === 'terminal-unlock-pin-input') {
+        this.snapUnlockPinCaretToEnd(rawEl as HTMLInputElement);
+      }
+      void this.handleClick(e);
+    });
+    this.root.addEventListener('focusin', (e) => {
+      const rawEl = e.target as HTMLElement | null;
+      if (rawEl?.id === 'terminal-unlock-pin-input') {
+        this.snapUnlockPinCaretToEnd(rawEl as HTMLInputElement);
+      }
+    });
     this.root.addEventListener('mouseover', (e) => {
       if (!this.isTerminalLocked()) return;
       const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
@@ -5043,6 +5242,19 @@ export class SilaBillingApp {
     this.root.addEventListener('change', (e) => this.handleChange(e));
     this.root.addEventListener('submit', (e) => this.handleSubmit(e));
     window.addEventListener('keydown', (e) => this.handleKeyDown(e));
+  }
+
+  private snapUnlockPinCaretToEnd(inputEl?: HTMLInputElement | null): void {
+    const el =
+      inputEl ||
+      (document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null);
+    if (!el) return;
+    const len = el.value.length;
+    try {
+      el.setSelectionRange(len, len);
+    } catch {
+      // Ignore selection errors on unsupported browsers
+    }
   }
 
   private showScannerFeedback(message: string, isError: boolean): void {
@@ -7317,6 +7529,21 @@ export class SilaBillingApp {
         this.render();
         break;
       }
+      case 'mobile-open-reports': {
+        if (this.canAccessModule('INDICATORS')) {
+          this.activeModule = 'INDICATORS';
+          this.forceDesktopView = true;
+          this.render();
+        } else if (this.canAccessModule('FINANCE')) {
+          this.activeModule = 'FINANCE';
+          this.forceDesktopView = true;
+          this.render();
+        } else if (this.canAccessModule('HISTORY') || this.hasPerm('reports_own_sales')) {
+          this.mobileTab = 'DOCS';
+          this.render();
+        }
+        break;
+      }
       case 'mobile-open-sync': {
         this.activeModule = 'SYNC';
         this.forceDesktopView = true;
@@ -7936,6 +8163,10 @@ export class SilaBillingApp {
           return;
         }
         this.activeModule = mod;
+        if (this.uiExperienceMode === 'ACCOUNTANT' && mod !== 'ACCOUNTANT') {
+          this.uiExperienceMode = this.canUseAdvancedExperienceMode() ? 'ADVANCED' : 'PRO';
+          writeUiExperienceModePreference(this.uiExperienceMode);
+        }
         this.showCompanyDropdown = false;
         this.showHeaderUtilitiesMenu = false;
         this.showPosActionsMenu = false;
@@ -8145,7 +8376,7 @@ export class SilaBillingApp {
       }
       case 'locked-price-notice': {
         this.showScannerFeedback(
-          'Alteração de preço unitário restrita a Gerente/Proprietário (ou autorize nas Configurações).',
+          'Alteração de preço unitário ou descrição restrita ao perfil Proprietário.',
           true
         );
         this.render();
@@ -8404,47 +8635,6 @@ export class SilaBillingApp {
       }
       case 'cancel-return-exchange': {
         this.returnOriginInvoice = null;
-        this.render();
-        break;
-      }
-      case 'open-history-for-return': {
-        this.showPosActionsMenu = false;
-        this.activeModule = 'HISTORY';
-        this.render();
-        break;
-      }
-      case 'start-return-exchange': {
-        if (this.isCompanySuspended()) return;
-        if (this.blockActionForExpiredTrial()) return;
-        const origin = this.invoices.find((i) => i.id === id);
-        if (!origin || origin.status === 'cancelled') return;
-        const directCustId = getDirectCustomerIdForCompany(this.activeCompany.id);
-        this.returnOriginInvoice = {
-          id: origin.id,
-          number: origin.number,
-          creditAmount: origin.grandTotal,
-        };
-        if (origin.customerId && this.customers.some((c) => c.id === origin.customerId)) {
-          this.selectedCustomerId = origin.customerId;
-        } else {
-          this.selectedCustomerId = directCustId;
-        }
-        this.docType = 'FR';
-        this.notes = `Troca / compensação ref. ${origin.number}.`;
-        this.activeModule = 'NEW_POS';
-        this.previewFormat = 'POS';
-        this.mobilePane = 'CART';
-        this.scheduleDraftSave();
-        this.showScannerFeedback(
-          `Troca iniciada sobre ${origin.number} (crédito de ${formatKzNumber(origin.grandTotal)} Kz). Adicione os novos artigos.`,
-          false
-        );
-        this.render();
-        break;
-      }
-      case 'toggle-pos-options': {
-        this.showPosActionsMenu = false;
-        this.showOptionsDrawer = !this.showOptionsDrawer;
         this.render();
         break;
       }
@@ -9182,6 +9372,16 @@ export class SilaBillingApp {
       }
       case 'open-credit-note-panel': {
         if (this.isCompanySuspended()) return;
+        if (!this.canManageDocumentReturns()) {
+          void this.appendSecurityAuditEvent({
+            action: 'ACCESS_DENIED',
+            targetType: 'invoice',
+            targetId: id || 'credit_note',
+            summary: 'Tentativa de emissão de Nota de Crédito bloqueada por RBAC (apenas Proprietário ou Gerente autorizado).',
+            outcome: 'denied',
+          });
+          return;
+        }
         if (this.blockActionForExpiredTrial()) return;
         const originInv = this.invoices.find((i) => i.id === id);
         if (!originInv || originInv.status === 'cancelled' || originInv.docType !== 'FR') return;
@@ -11726,6 +11926,20 @@ export class SilaBillingApp {
           }
         }
 
+        if (
+          isUnlockPinInput &&
+          this.lockPinInput.length > 0 &&
+          (e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'Home')
+        ) {
+          e.preventDefault();
+          this.snapUnlockPinCaretToEnd(pinInput);
+          return;
+        }
+
         if (isDesktopFinePointer && pinInput && !pinInput.disabled && !isEditableLockedTarget) {
           if (/^\d$/.test(e.key)) {
             e.preventDefault();
@@ -11735,6 +11949,7 @@ export class SilaBillingApp {
               pinInput.value = this.lockPinInput;
               syncLockPinSlotsDom(this.lockPinInput);
             }
+            this.snapUnlockPinCaretToEnd(pinInput);
           } else if (e.key === 'Backspace') {
             e.preventDefault();
             pinInput.focus();
@@ -11743,6 +11958,7 @@ export class SilaBillingApp {
               pinInput.value = this.lockPinInput;
               syncLockPinSlotsDom(this.lockPinInput);
             }
+            this.snapUnlockPinCaretToEnd(pinInput);
           } else if (e.key === 'Enter' && lockedTag !== 'BUTTON' && lockedTag !== 'A') {
             e.preventDefault();
             pinInput.form?.requestSubmit();
@@ -12182,6 +12398,7 @@ export class SilaBillingApp {
       el.value = this.lockPinInput;
       if (el.id === 'terminal-unlock-pin-input') {
         syncLockPinSlotsDom(this.lockPinInput);
+        this.snapUnlockPinCaretToEnd(el);
       }
       return;
     }
@@ -13505,6 +13722,9 @@ export class SilaBillingApp {
         await localDb.saveMember(updatedOwner);
         this.members = this.members.map((m) => (m.id === updatedOwner.id ? updatedOwner : m));
         this.terminalUnlockedMemberId = updatedOwner.id;
+        if (this.activeCompany.id) {
+          saveTerminalSessionUnlock(this.activeCompany.id, updatedOwner.id);
+        }
         this.lockPinInput = '';
         this.lockPinConfirmInput = '';
         this.lockReasonMessage = null;
@@ -13616,6 +13836,9 @@ export class SilaBillingApp {
         await localDb.saveMember(updatedOwner);
         this.members = this.members.map((m) => (m.id === updatedOwner.id ? updatedOwner : m));
         this.terminalUnlockedMemberId = updatedOwner.id;
+        if (this.activeCompany.id) {
+          saveTerminalSessionUnlock(this.activeCompany.id, updatedOwner.id);
+        }
         this.lockPinInput = '';
         this.lockPinConfirmInput = '';
         this.lockReasonMessage = null;
@@ -13748,6 +13971,9 @@ export class SilaBillingApp {
           this.members = this.members.map((m) => (m.id === unlockedMember.id ? unlockedMember : m));
         }
         this.terminalUnlockedMemberId = unlockedMember.id;
+        if (this.activeCompany.id) {
+          saveTerminalSessionUnlock(this.activeCompany.id, unlockedMember.id);
+        }
         this.lockPinInput = '';
         this.lockErrorMessage = null;
         this.lockReasonMessage = null;
@@ -17341,7 +17567,9 @@ export class SilaBillingApp {
       if (!this.user || !this.isOnline || this.isSyncing) return;
       this.isSyncing = true;
       this.syncMessage = null;
-      this.render();
+      if (!this.isTerminalLocked()) {
+        this.render();
+      }
 
       try {
         // 1. Descobre empresas da conta autenticada na Cloud e sincroniza eventuais ativações de planos comerciais
@@ -18307,6 +18535,9 @@ export class SilaBillingApp {
   private render(): void {
     this.disconnectTouchPhotoObserver();
     if (this.isTerminalLocked()) {
+      const wasUnlockPinFocused =
+        typeof document !== 'undefined' &&
+        document.activeElement?.id === 'terminal-unlock-pin-input';
       const selectedLockMember = resolveDefaultLockMember(
         this.members,
         this.lockSelectedMemberId
@@ -18366,6 +18597,15 @@ export class SilaBillingApp {
         }
       `;
       this.lockPinErrorShake = false;
+      if (wasUnlockPinFocused) {
+        const nextPinInput = document.getElementById(
+          'terminal-unlock-pin-input'
+        ) as HTMLInputElement | null;
+        if (nextPinInput && !nextPinInput.disabled) {
+          nextPinInput.focus();
+          this.snapUnlockPinCaretToEnd(nextPinInput);
+        }
+      }
       return;
     }
 
@@ -18572,6 +18812,14 @@ export class SilaBillingApp {
                     unlockedPerms.customers_view || unlockedPerms.customers_create || unlockedPerms.customers_manage,
                   canCreateCustomers: unlockedPerms.customers_create || unlockedPerms.customers_manage,
                   canViewDocs: unlockedPerms.reports_own_sales || unlockedPerms.reports_operational,
+                  canViewReports:
+                    this.canAccessModule('INDICATORS') ||
+                    this.canAccessModule('FINANCE') ||
+                    unlockedPerms.reports_operational ||
+                    unlockedPerms.reports_financial ||
+                    unlockedPerms.finance_view ||
+                    unlockedPerms.profits_margins_view ||
+                    unlockedPerms.reports_own_sales,
                   canExportSaft: unlockedPerms.saft_export,
                   canOperateCash: unlockedPerms.cash_own_shift || unlockedPerms.cash_all_shifts,
                   canViewMaster,
@@ -18679,6 +18927,7 @@ export class SilaBillingApp {
                     mode: effectiveExpMode,
                     variant: 'header',
                     allowAdvanced: canUseAdvanced,
+                    allowAccountant: this.canAccessModule('ACCOUNTANT'),
                   })
                 : ''
             }
@@ -19158,7 +19407,6 @@ export class SilaBillingApp {
       { id: 'FINANCE', label: 'Gestão financeira', icon: ICONS.chartBar },
       { id: 'INDICATORS', label: 'Indicadores comerciais', icon: ICONS.trendingUp },
       { id: 'HISTORY', label: 'Histórico de faturas', icon: ICONS.history },
-      { id: 'ACCOUNTANT', label: 'Modo Contabilista', icon: ICONS.shieldCheck },
     ];
 
     const bottomItems: Array<{ id: ActiveModule; label: string; icon: string; badge?: number }> = [
@@ -19333,17 +19581,11 @@ export class SilaBillingApp {
 
   // ==================== 1, 2 & 3. ÁREA DE FATURAÇÃO UNIFICADA POS & A4 ====================
 
-  private renderPosTopUtilityStrip(isSimple: boolean, canViewMaster: boolean): string {
+  private renderPosTopUtilityStrip(isSimple: boolean, _canViewMaster: boolean): string {
     const isA4 = this.previewFormat === 'A4';
-    const canManageCat = this.canManageCatalog();
-    const isSuspended = this.isCompanySuspended();
-    const hasSaleOps =
-      this.cart.length > 0 ||
-      this.suspendedSales.length > 0 ||
-      (!isSimple && this.invoices.length > 0 && !this.returnOriginInvoice);
 
     return `
-      <div class="relative z-20 px-2.5 py-1 bg-white/95 border-b border-slate-200 shrink-0">
+      <div class="relative z-20 px-2.5 py-1.5 bg-white/95 border-b border-slate-200 shrink-0">
         <div class="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 text-xs">
           <div class="flex-1 min-w-[220px] flex items-center gap-1.5">
             <div class="relative flex-1 min-w-0">
@@ -19369,27 +19611,27 @@ export class SilaBillingApp {
                   : ''
               }
             </div>
-            ${
-              canManageCat
-                ? `<button
-                    type="button"
-                    data-action="toggle-quick-product"
-                    ${isSuspended ? 'disabled' : ''}
-                    title="Cadastro rápido de artigo diretamente no POS"
-                    class="h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-                      this.showQuickProductForm
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                    }"
-                  >
-                    ${ICONS.plus}
-                    <span>Novo Artigo</span>
-                  </button>`
-                : ''
-            }
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
+            ${
+              !isSimple
+                ? `<button
+                    type="button"
+                    data-action="toggle-pos-auto-preview"
+                    aria-pressed="${this.posAutoPreviewBeforeEmit ? 'true' : 'false'}"
+                    title="Abrir pré-visualização automaticamente ao emitir documento"
+                    class="hidden sm:inline-flex h-9 px-2.5 items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                      this.posAutoPreviewBeforeEmit
+                        ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }"
+                  >
+                    ${ICONS.fileA4}
+                    <span>Pré-vis. auto: ${this.posAutoPreviewBeforeEmit ? 'Ativado' : 'Desativado'}</span>
+                  </button>`
+                : ''
+            }
             <button
               type="button"
               data-action="toggle-pos-preview"
@@ -19403,176 +19645,8 @@ export class SilaBillingApp {
               ${ICONS.fileA4}
               <span>${this.posPreviewExpanded ? (isA4 ? 'Ocultar A4' : 'Ocultar Talão') : isA4 ? 'Pré-visualizar A4' : 'Pré-visualizar Talão'}</span>
             </button>
-
-            <div data-pos-actions-zone class="relative shrink-0">
-              <button
-                type="button"
-                data-action="toggle-pos-actions-menu"
-                aria-label="Configurações da venda"
-                aria-expanded="${this.showPosActionsMenu ? 'true' : 'false'}"
-                title="Configurações da venda, vendas em espera e trocas"
-                class="h-9 px-2.5 flex items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                  this.showPosActionsMenu || this.showOptionsDrawer
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                }"
-              >
-                ${ICONS.settings}
-                ${
-                  this.suspendedSales.length > 0
-                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] leading-none tabular-nums">${this.suspendedSales.length}</span>`
-                    : ''
-                }
-                <span>${this.showPosActionsMenu ? ICONS.chevronUp : ICONS.chevronDown}</span>
-              </button>
-
-              ${
-                this.showPosActionsMenu
-                  ? `<div class="absolute right-0 mt-1.5 w-72 rounded-xl bg-white border border-slate-200 shadow-xl p-1.5 z-40 text-xs text-slate-800 space-y-1.5">
-                      ${
-                        !isSimple
-                          ? `<div class="space-y-0.5">
-                              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                Configuração da Venda
-                              </div>
-                              <button
-                                type="button"
-                                data-action="toggle-pos-options"
-                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                  this.showOptionsDrawer ? 'bg-slate-100 font-semibold' : ''
-                                }"
-                              >
-                                <span class="flex items-center gap-2 min-w-0">
-                                  ${ICONS.settings}
-                                  <span>Tipo, Caixa e Operador</span>
-                                </span>
-                                <span class="text-[11px] font-mono text-slate-500">${escapeHtml(this.docType)} · ${escapeHtml(this.cashier)}</span>
-                              </button>
-                              <button
-                                type="button"
-                                data-action="toggle-pos-auto-preview"
-                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 transition-colors ${
-                                  this.posAutoPreviewBeforeEmit ? 'bg-blue-50 text-blue-800 font-semibold' : ''
-                                }"
-                              >
-                                <span class="flex items-center gap-2 min-w-0">
-                                  ${ICONS.fileA4}
-                                  <span>Abrir pré-visualização ao emitir</span>
-                                </span>
-                                ${this.posAutoPreviewBeforeEmit ? ICONS.check : '<span class="text-[11px] text-slate-400">Off</span>'}
-                              </button>
-                            </div>`
-                          : ''
-                      }
-                      ${
-                        hasSaleOps
-                          ? `<div class="space-y-0.5 ${!isSimple ? 'pt-1 border-t border-slate-100' : ''}">
-                              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                Operações da Venda
-                              </div>
-                              ${
-                                this.cart.length > 0
-                                  ? `<button
-                                      type="button"
-                                      data-action="suspend-sale"
-                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                    >
-                                      ${ICONS.pause}
-                                      <span>Suspender Venda (Em espera)</span>
-                                    </button>`
-                                  : ''
-                              }
-                              ${
-                                this.suspendedSales.length > 0
-                                  ? `<button
-                                      type="button"
-                                      data-action="toggle-suspended-drawer"
-                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-amber-50 text-amber-900 font-medium text-left flex items-center justify-between gap-2 transition-colors"
-                                    >
-                                      <span class="flex items-center gap-2">
-                                        ${ICONS.play}
-                                        <span>Recuperar em Espera</span>
-                                      </span>
-                                      <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] tabular-nums">${this.suspendedSales.length}</span>
-                                    </button>`
-                                  : ''
-                              }
-                              ${
-                                !isSimple && this.invoices.length > 0 && !this.returnOriginInvoice
-                                  ? `<button
-                                      type="button"
-                                      data-action="open-history-for-return"
-                                      class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center gap-2 transition-colors"
-                                    >
-                                      ${ICONS.exchange}
-                                      <span>Troca / Devolução</span>
-                                    </button>`
-                                  : ''
-                              }
-                            </div>`
-                          : ''
-                      }
-                      ${
-                        canViewMaster || this.canManageCompanySettings()
-                          ? `<div class="pt-1 border-t border-slate-100">
-                              <button
-                                type="button"
-                                data-action="nav"
-                                data-value="SETTINGS"
-                                class="w-full min-h-[40px] px-2.5 rounded-lg hover:bg-slate-100 text-left flex items-center justify-between gap-2 text-slate-700 transition-colors"
-                              >
-                                <span class="flex items-center gap-2">
-                                  ${ICONS.settings}
-                                  <span>Configurações e Ficha Mestre</span>
-                                </span>
-                                <span class="text-slate-400">→</span>
-                              </button>
-                            </div>`
-                          : ''
-                      }
-                    </div>`
-                  : ''
-              }
-            </div>
           </div>
         </div>
-
-        ${
-          !isSimple && this.showOptionsDrawer
-            ? `<div class="mt-1.5 pt-1.5 border-t border-slate-100 grid grid-cols-3 sm:max-w-lg sm:ml-auto gap-2 text-xs">
-                <div>
-                  <label class="block text-[10px] text-slate-500 mb-0.5">Documento</label>
-                  <select
-                    data-field="pos-doctype"
-                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs"
-                  >
-                    <option value="FR" ${this.docType === 'FR' ? 'selected' : ''}>Factura/Recibo</option>
-                    <option value="FP" ${this.docType === 'FP' ? 'selected' : ''}>Proforma</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="block text-[10px] text-slate-500 mb-0.5">Caixa</label>
-                  <input
-                    type="text"
-                    maxlength="8"
-                    data-field="pos-cashier"
-                    value="${escapeHtml(this.cashier)}"
-                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label class="block text-[10px] text-slate-500 mb-0.5">Operador</label>
-                  <input
-                    type="text"
-                    maxlength="12"
-                    data-field="pos-operator"
-                    value="${escapeHtml(this.operator)}"
-                    class="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono"
-                  />
-                </div>
-              </div>`
-            : ''
-        }
       </div>
     `;
   }
@@ -19691,156 +19765,6 @@ export class SilaBillingApp {
             : ''
         }
 
-        ${
-          this.showQuickProductForm && canManageCat
-            ? `<div class="px-2.5 py-2 border-b border-slate-200 bg-white shrink-0">
-                <form
-                  data-form="pos-quick-product-form"
-                  class="max-w-3xl border border-slate-200 rounded-lg bg-slate-50 p-2.5 space-y-2"
-                >
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold text-slate-800">Cadastro rápido de artigo</span>
-                    <button
-                      type="button"
-                      data-action="toggle-quick-product"
-                      aria-label="Fechar cadastro rápido de artigo"
-                      class="min-h-[40px] w-10 flex items-center justify-center rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
-                    >${ICONS.close}</button>
-                  </div>
-                  ${
-                    this.quickProductError
-                      ? `<div class="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">${escapeHtml(
-                          this.quickProductError
-                        )}</div>`
-                      : ''
-                  }
-                  <div class="grid grid-cols-6 gap-1.5">
-                    <div class="col-span-2">
-                      <input
-                        name="code"
-                        type="text"
-                        required
-                        maxlength="32"
-                        value="${escapeHtml(this.quickProductDraft.code)}"
-                        placeholder="Código do artigo *"
-                        class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                    </div>
-                    <div class="col-span-2">
-                      <input
-                        name="barcode"
-                        type="text"
-                        maxlength="48"
-                        value="${escapeHtml(this.quickProductDraft.barcode)}"
-                        placeholder="Código de barras (opcional)"
-                        class="w-full h-9 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                    </div>
-                    <div class="col-span-2">
-                      <input
-                        name="category"
-                        type="text"
-                        maxlength="48"
-                        value="${escapeHtml(this.quickProductDraft.category)}"
-                        placeholder="Categoria"
-                        class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                    </div>
-                    <div class="col-span-4">
-                      <input
-                        id="quick-product-name-input"
-                        name="name"
-                        type="text"
-                        required
-                        maxlength="160"
-                        value="${escapeHtml(this.quickProductDraft.name)}"
-                        placeholder="Descrição do artigo ou serviço *"
-                        class="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                    </div>
-                    <div class="col-span-1">
-                      <input
-                        name="unit"
-                        type="text"
-                        list="pos-quick-units-datalist"
-                        maxlength="12"
-                        value="${escapeHtml(this.quickProductDraft.unit)}"
-                        placeholder="un"
-                        class="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                      <datalist id="pos-quick-units-datalist">
-                        ${DEFAULT_PRODUCT_UNITS.map((u) => `<option value="${escapeHtml(u)}"></option>`).join('')}
-                      </datalist>
-                    </div>
-                    <div class="col-span-1">
-                      <select
-                        name="ivaRate"
-                        class="w-full h-9 px-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      >
-                        <option value="14" ${this.quickProductDraft.ivaRate === 14 ? 'selected' : ''}>14%</option>
-                        <option value="0" ${this.quickProductDraft.ivaRate === 0 ? 'selected' : ''}>Isento</option>
-                      </select>
-                    </div>
-                    ${
-                      canSeeCost
-                        ? `<div class="col-span-3">
-                            <input
-                              name="costPrice"
-                              type="text"
-                              inputmode="decimal"
-                              value="${escapeHtml(this.quickProductDraft.costPrice)}"
-                              placeholder="Aquisição Kz (opc.)"
-                              class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                            />
-                          </div>`
-                        : ''
-                    }
-                    <div class="${canSeeCost ? 'col-span-3' : 'col-span-6'}">
-                      <input
-                        name="price"
-                        type="text"
-                        inputmode="decimal"
-                        required
-                        value="${escapeHtml(this.quickProductDraft.price)}"
-                        placeholder="Preço Venda (Kz) *"
-                        class="w-full h-9 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                      />
-                    </div>
-                    <div class="col-span-6 flex items-center justify-between gap-2 pt-0.5">
-                      <div class="flex items-center gap-2">
-                        <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none min-h-[36px]">
-                          <input
-                            type="checkbox"
-                            name="trackStock"
-                            ${this.quickProductDraft.trackStock ? 'checked' : ''}
-                            class="h-4 w-4 rounded border-slate-300 text-blue-600"
-                          />
-                          <span>Controlar stock</span>
-                        </label>
-                        ${
-                          this.quickProductDraft.trackStock
-                            ? `<input
-                                name="stockQty"
-                                type="text"
-                                inputmode="decimal"
-                                value="${escapeHtml(this.quickProductDraft.stockQty)}"
-                                placeholder="Qtd. inicial"
-                                class="w-24 h-8 px-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                              />`
-                            : ''
-                        }
-                      </div>
-                      <button
-                        type="submit"
-                        class="min-h-[40px] px-3 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 whitespace-nowrap shrink-0"
-                      >Guardar e adicionar</button>
-                    </div>
-                  </div>
-                </form>
-              </div>`
-            : ''
-        }
-
         <div class="relative flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           ${
             hasPosSearch
@@ -19923,15 +19847,6 @@ export class SilaBillingApp {
                           ? `<div class="space-y-2.5">
                               <div class="flex items-center justify-between gap-2 text-xs text-slate-600 px-0.5">
                                 <span>Sem resultado exato para <strong>${escapeHtml(posQuery)}</strong>. Sugestões próximas:</span>
-                                ${
-                                  canManageCat
-                                    ? `<button
-                                        type="button"
-                                        data-action="toggle-quick-product"
-                                        class="min-h-[36px] px-2.5 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 text-xs text-blue-700 hover:bg-blue-100 font-semibold whitespace-nowrap shrink-0"
-                                      >+ Cadastrar artigo</button>`
-                                    : ''
-                                }
                               </div>
                               ${renderCatalogProductCollection({
                                 products: posSuggestions,
@@ -19952,19 +19867,10 @@ export class SilaBillingApp {
                                   Nenhum artigo encontrado para «${escapeHtml(posQuery)}»
                                 </p>
                                 <p class="text-xs text-slate-600 leading-relaxed">
-                                  Verifique as iniciais, o código/código de barras ou cadastre rapidamente este artigo.
+                                  Verifique as iniciais, o código ou cadastre o artigo no módulo Produtos e Stock.
                                 </p>
                               </div>
                               <div class="flex flex-wrap items-center justify-center gap-2">
-                                ${
-                                  canManageCat
-                                    ? `<button
-                                        type="button"
-                                        data-action="toggle-quick-product"
-                                        class="min-h-[40px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
-                                      >+ Cadastrar este artigo</button>`
-                                    : ''
-                                }
                                 <button
                                   type="button"
                                   data-action="reset-pos-catalog-filters"
@@ -20110,6 +20016,24 @@ export class SilaBillingApp {
                         : `<span class="text-xs font-medium text-slate-600 tabular-nums truncate">
                             ${escapeHtml(this.docType === 'FR' ? 'Factura / Recibo' : 'Proforma')} · Caixa ${escapeHtml(this.cashier)}
                           </span>`
+                    }
+                    ${
+                      this.suspendedSales.length > 0
+                        ? `<button
+                            type="button"
+                            data-action="toggle-suspended-drawer"
+                            title="Ver e recuperar vendas suspensas em espera"
+                            class="min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                              this.showSuspendedDrawer
+                                ? 'bg-amber-600 text-white border-amber-700'
+                                : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                            }"
+                          >
+                            ${ICONS.play}
+                            <span>Em Espera</span>
+                            <span class="px-1.5 py-0.5 rounded bg-amber-500/20 font-mono text-[11px] tabular-nums leading-none">${this.suspendedSales.length}</span>
+                          </button>`
+                        : ''
                     }
                   </div>
 
@@ -20563,11 +20487,11 @@ export class SilaBillingApp {
               ${
                 this.cart.length === 0
                   ? `
-                  <div class="h-full flex flex-col items-center justify-center p-6 text-center gap-3">
+                  <div class="py-7 px-4 flex flex-col items-center justify-center text-center gap-3">
                     <p class="text-xs text-slate-600 max-w-xs leading-relaxed">
                       ${
                         this.products.length === 0
-                          ? 'Ainda não tem artigos cadastrados. Toque em «+ Novo Artigo» acima ou abra o módulo Produtos para começar.'
+                          ? 'Ainda não tem artigos cadastrados. Abra o módulo Produtos e Stock na barra lateral para cadastrar.'
                           : 'Pesquise na barra acima pelas iniciais, nome sem acentos ou código, ou leia um código de barras para adicionar à venda.'
                       }
                     </p>
@@ -20575,9 +20499,10 @@ export class SilaBillingApp {
                       this.products.length === 0 && canManageCat
                         ? `<button
                             type="button"
-                            data-action="toggle-quick-product"
-                            class="min-h-[44px] px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                          >+ Cadastrar Primeiro Artigo</button>`
+                            data-action="nav"
+                            data-value="PRODUCTS"
+                            class="min-h-[40px] px-4 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold"
+                          >Abrir Produtos e Stock</button>`
                         : ''
                     }
                     ${
@@ -20786,7 +20711,7 @@ export class SilaBillingApp {
                                         : `<button
                                             type="button"
                                             data-action="locked-price-notice"
-                                            title="Preço bloqueado para Operador de Caixa"
+                                            title="Alteração de preço unitário ou descrição restrita ao perfil Proprietário"
                                             class="flex items-center justify-between gap-1 flex-1 min-w-[100px] h-11 px-2 border border-slate-200 rounded-lg bg-white text-slate-700 hover:border-slate-300"
                                           >
                                             <span class="text-slate-500 shrink-0">${ICONS.lock}</span>
@@ -20849,14 +20774,14 @@ export class SilaBillingApp {
               }
             </div>
 
-            <!-- Rodapé Faturação compacto: Desconto, Impostos, Pagamentos, Valores & Emissão -->
-            <div class="border-t border-slate-200 bg-slate-50 px-2.5 pt-2 pb-3 space-y-1.5 shrink-0">
+            <!-- Card elevado de liquidação: Desconto, Impostos, Pagamentos, Valores & Emissão -->
+            <div class="m-2 rounded-xl border border-slate-200/90 bg-slate-50/90 shadow-xs p-2.5 space-y-2 shrink-0">
               ${
                 !isSimple
                   ? `<!-- Linha rápida: Desconto global (%) + Observações da venda -->
-                    <div class="grid grid-cols-12 gap-1.5">
-                      <div class="col-span-5 flex items-center gap-1 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
-                        <span class="text-[11px] text-slate-600 shrink-0">Desconto</span>
+                    <div class="flex items-center gap-1.5">
+                      <div class="w-28 flex items-center gap-1 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600 shrink-0">
+                        <span class="text-[11px] text-slate-600 shrink-0">Desc.</span>
                         <input
                           id="global-discount-input"
                           type="text"
@@ -20868,7 +20793,7 @@ export class SilaBillingApp {
                         />
                         <span class="text-[11px] text-slate-500 shrink-0">%</span>
                       </div>
-                      <div class="col-span-7 flex items-center gap-1.5 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
+                      <div class="flex-1 min-w-0 flex items-center gap-1.5 h-8 px-2 bg-white border border-slate-200 rounded-md focus-within:border-blue-600">
                         <span class="text-slate-400 shrink-0">${ICONS.note}</span>
                         <input
                           id="pos-notes-inline"
@@ -20876,8 +20801,9 @@ export class SilaBillingApp {
                           maxlength="160"
                           data-field="pos-notes"
                           value="${escapeHtml(this.notes)}"
+                          title="${escapeHtml(this.notes)}"
                           placeholder="Observações da venda..."
-                          class="w-full h-full text-xs text-slate-800 focus:outline-none bg-transparent"
+                          class="w-full h-full text-xs text-slate-800 truncate focus:outline-none bg-transparent"
                         />
                       </div>
                     </div>`
@@ -21232,7 +21158,7 @@ export class SilaBillingApp {
                     }</span>
                   </button>
                 </div>
-                <p class="text-[10.5px] text-slate-600 text-center leading-tight pr-10 lg:pr-12">
+                <p class="text-[10.5px] text-slate-600 text-center leading-tight">
                   Ambos os botões registam e assinam uma única vez na AGT — escolha apenas se pretende imprimir agora.
                 </p>
               </div>
@@ -25347,7 +25273,7 @@ export class SilaBillingApp {
 
     const canViewAudit = this.hasPerm('audit_view');
     const canExportSaft = this.hasPerm('saft_export');
-    const canCreditNote = this.hasPerm('credit_note_issue');
+    const canCreditNote = this.canManageDocumentReturns();
     const isAuditActive = canViewAudit && this.historyActiveMainTab === 'OPERATIONAL_AUDIT';
 
     return `
@@ -25739,17 +25665,9 @@ export class SilaBillingApp {
                           data-action="open-credit-note-panel"
                           data-id="${escapeHtml(active.id)}"
                           ${isSuspended ? 'disabled' : ''}
-                          title="Emitir Nota de Crédito parcial ou total com devolução ao stock"
+                          title="Emitir Nota de Crédito parcial ou total com rastreabilidade fiscal e devolução ao stock"
                           class="h-8 px-2.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap"
-                        >Nota de Crédito</button>
-                        <button
-                          type="button"
-                          data-action="start-return-exchange"
-                          data-id="${escapeHtml(active.id)}"
-                          ${isSuspended ? 'disabled' : ''}
-                          title="Usar crédito desta fatura numa troca imediata no POS"
-                          class="h-8 px-2.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap"
-                        >${ICONS.exchange}<span>Troca</span></button>`
+                        >Nota de Crédito</button>`
                       : ''
                   }
                   ${

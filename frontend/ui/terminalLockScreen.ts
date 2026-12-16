@@ -709,7 +709,9 @@ export function renderTerminalLockScreen(params: {
                               pattern="[0-9]*"
                               maxlength="6"
                               ${lockStatus.locked ? 'disabled' : ''}
-                              autocomplete="current-password"
+                              autocomplete="one-time-code"
+                              data-lpignore="true"
+                              data-form-type="other"
                               value="${escapeHtml(pinInput)}"
                               aria-label="Introduza o seu PIN (4 a 6 dígitos)"
                               class="sila-pin-input peer absolute inset-0 w-full h-full opacity-0 z-10 cursor-text disabled:cursor-not-allowed"

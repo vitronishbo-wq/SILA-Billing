@@ -37,6 +37,11 @@ import {
   warmOfflineOperationChunks,
 } from './services/pwaAutoUpdater';
 import { pwaInstallManager } from './services/pwaInstallManager';
+import {
+  clearTerminalSessionUnlock,
+  readTerminalSessionUnlock,
+  saveTerminalSessionUnlock,
+} from './services/terminalSessionCache';
 import { renderSilaGeometricMark } from './ui/brandIdentity';
 import { ICONS } from './ui/icons';
 import { renderTenantOnboardingView } from './ui/tenantOnboardingView';
@@ -79,12 +84,40 @@ export class SilaBootController {
   // Handoff para a app operacional completa
   private fullApp: SilaBillingApp | null = null;
   private handoffPromise: Promise<SilaBillingApp> | null = null;
+  private activeUnlockPromise: Promise<void> | null = null;
+  private pendingUnlockedMemberId: string | null = null;
+  private pendingUnlockedOwnerCloudMember: CompanyMember | null = null;
+  private pendingSwitchCompanyId: string | null = null;
+  private pendingDeferredAction: DeferredBootAction | null = null;
   private pendingAuditEventsForCloud: SecurityAuditEntry[] = [];
   private destroyed = false;
   private authUnsubscribe: (() => void) | null = null;
 
+  private snapUnlockPinCaretToEnd(inputEl?: HTMLInputElement | null): void {
+    const el =
+      inputEl ||
+      (document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null);
+    if (!el) return;
+    const len = el.value.length;
+    try {
+      el.setSelectionRange(len, len);
+    } catch {
+      // Ignore selection errors on unsupported browsers
+    }
+  }
+
   private readonly onClickBound = (e: MouseEvent) => {
+    const rawEl = e.target as HTMLElement | null;
+    if (rawEl?.id === 'terminal-unlock-pin-input') {
+      this.snapUnlockPinCaretToEnd(rawEl as HTMLInputElement);
+    }
     void this.handleClick(e);
+  };
+  private readonly onFocusInBound = (e: FocusEvent) => {
+    const rawEl = e.target as HTMLElement | null;
+    if (rawEl?.id === 'terminal-unlock-pin-input') {
+      this.snapUnlockPinCaretToEnd(rawEl as HTMLInputElement);
+    }
   };
   private readonly onMouseOverBound = (e: MouseEvent) => {
     const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
@@ -167,6 +200,7 @@ export class SilaBootController {
     }
 
     this.root.addEventListener('click', this.onClickBound);
+    this.root.addEventListener('focusin', this.onFocusInBound);
     this.root.addEventListener('mouseover', this.onMouseOverBound);
     this.root.addEventListener('mouseout', this.onMouseOutBound);
     this.root.addEventListener('input', this.onInputBound);
@@ -214,6 +248,31 @@ export class SilaBootController {
     if (this.destroyed) return;
 
     this.root.setAttribute('data-sila-mounted', '1');
+
+    // Se já existe sessão desbloqueada activa neste separador/PWA dentro do prazo de inactividade,
+    // restaura a sessão instantaneamente sem exigir reintrodução do PIN.
+    const restoredSessionMemberId =
+      this.bundle && !this.bundle.requiresCompanyOnboarding && this.bundle.activeCompany.id
+        ? readTerminalSessionUnlock(
+            this.bundle.activeCompany.id,
+            this.bundle.settings.inactivityLockMinutes
+          )
+        : null;
+    const restoredSessionMember =
+      restoredSessionMemberId && this.bundle
+        ? this.bundle.members.find(
+            (m) => m.id === restoredSessionMemberId && resolveMemberStatus(m) === 'active'
+          ) || null
+        : null;
+
+    if (restoredSessionMember) {
+      void this.handoffToFullApp({
+        unlockedMemberId: restoredSessionMember.id,
+        runInitialCloudAuthSync: Boolean(this.user && this.isOnline),
+      });
+      return;
+    }
+
     this.render();
 
     // Nível 2 PWA: Se já existe empresa local neste terminal e há rede, aquece POS/A4 offline em idle
@@ -234,6 +293,9 @@ export class SilaBootController {
       return;
     }
 
+    // Pré-carrega ./app em segundo plano para que a entrada após o PIN seja imediata mesmo offline.
+    void import('./app').catch(() => null);
+
     this.authUnsubscribe = onAuthStateChanged(auth, async (u) => {
       if (this.destroyed) return;
       const nextAuthKey = u ? `${u.uid}|${u.email || ''}` : '';
@@ -243,6 +305,7 @@ export class SilaBootController {
 
       if (!u) {
         if (authChanged) {
+          clearTerminalSessionUnlock();
           this.lockPinInput = '';
           this.lockPinConfirmInput = '';
           this.lockErrorMessage = null;
@@ -274,6 +337,7 @@ export class SilaBootController {
       this.authUnsubscribe = null;
     }
     this.root.removeEventListener('click', this.onClickBound);
+    this.root.removeEventListener('focusin', this.onFocusInBound);
     this.root.removeEventListener('mouseover', this.onMouseOverBound);
     this.root.removeEventListener('mouseout', this.onMouseOutBound);
     this.root.removeEventListener('input', this.onInputBound);
@@ -291,37 +355,83 @@ export class SilaBootController {
     switchCompanyId?: string;
     runInitialCloudAuthSync?: boolean;
   }): Promise<SilaBillingApp> {
+    if (options.unlockedMemberId) {
+      this.pendingUnlockedMemberId = options.unlockedMemberId;
+    }
+    if (options.unlockedOwnerCloudMember) {
+      this.pendingUnlockedOwnerCloudMember = options.unlockedOwnerCloudMember;
+    }
+    if (options.switchCompanyId) {
+      this.pendingSwitchCompanyId = options.switchCompanyId;
+    }
+    if (options.deferredAction) {
+      this.pendingDeferredAction = options.deferredAction;
+    }
+
     if (this.handoffPromise) {
-      return this.handoffPromise;
+      return this.handoffPromise.then((app) => {
+        if (options.unlockedMemberId) {
+          app.applyBootUnlockIfLocked(options.unlockedMemberId);
+        }
+        return app;
+      });
     }
 
     this.handoffPromise = (async () => {
-      this.destroy();
+      // Mantém o controlador boot activo e interactivo enquanto ./app descarrega e compila.
       await import('./styles').catch(() => null);
       const { SilaBillingApp: FullAppClass } = await import('./app');
+
+      // Se houver verificação de PIN em curso no exacto momento em que ./app termina de carregar,
+      // aguarda a sua conclusão antes de transferir o estado para o controlador principal.
+      if (this.activeUnlockPromise) {
+        await this.activeUnlockPromise.catch(() => null);
+      }
+
+      const wasPinFocused =
+        typeof document !== 'undefined' &&
+        document.activeElement?.id === 'terminal-unlock-pin-input';
+      const preservedPinInput = this.lockPinInput;
+      const preservedPinConfirmInput = this.lockPinConfirmInput;
+      const preservedSelectedMemberId = this.lockSelectedMemberId;
+      const preservedErrorMessage = this.lockErrorMessage;
+      const preservedReasonMessage = this.lockReasonMessage;
+      const finalUnlockedMemberId =
+        this.pendingUnlockedMemberId || options.unlockedMemberId || null;
+      const finalUnlockedOwnerCloudMember =
+        this.pendingUnlockedOwnerCloudMember || options.unlockedOwnerCloudMember || null;
+      const finalSwitchCompanyId = this.pendingSwitchCompanyId || options.switchCompanyId;
+      const finalDeferredAction = this.pendingDeferredAction || options.deferredAction;
+
+      this.destroy();
       const app = new FullAppClass(this.root);
       this.fullApp = app;
 
       const preloaded: PreloadedAppBootState = {
         user: this.user,
         bundle: this.bundle,
-        unlockedMemberId: options.unlockedMemberId || null,
+        unlockedMemberId: finalUnlockedMemberId,
         pendingCloudAudits: [...this.pendingAuditEventsForCloud],
-        unlockedOwnerCloudMember: options.unlockedOwnerCloudMember || null,
+        unlockedOwnerCloudMember: finalUnlockedOwnerCloudMember,
         runInitialCloudAuthSync: Boolean(options.runInitialCloudAuthSync),
-        lockSelectedMemberId: this.lockSelectedMemberId,
+        lockSelectedMemberId: preservedSelectedMemberId,
+        lockPinInput: preservedPinInput,
+        lockPinConfirmInput: preservedPinConfirmInput,
+        lockErrorMessage: preservedErrorMessage,
+        lockReasonMessage: preservedReasonMessage,
+        preserveLockPinFocus: wasPinFocused,
       };
       this.pendingAuditEventsForCloud = [];
 
       await app.mount(preloaded);
 
-      if (options.switchCompanyId) {
+      if (finalSwitchCompanyId) {
         await app.triggerDeferredAction({
           action: 'lock-screen-company-select',
-          value: options.switchCompanyId,
+          value: finalSwitchCompanyId,
         });
-      } else if (options.deferredAction) {
-        await app.triggerDeferredAction(options.deferredAction);
+      } else if (finalDeferredAction) {
+        await app.triggerDeferredAction(finalDeferredAction);
       }
 
       return app;
@@ -493,6 +603,10 @@ export class SilaBootController {
       this.lockSelectedMemberId
     );
 
+    const wasPinFocused =
+      typeof document !== 'undefined' &&
+      document.activeElement?.id === 'terminal-unlock-pin-input';
+
     this.root.innerHTML = renderTerminalLockScreen({
       company: activeCompany,
       companies,
@@ -512,6 +626,16 @@ export class SilaBootController {
       pinErrorShake: this.lockPinErrorShake,
     });
     this.lockPinErrorShake = false;
+
+    if (wasPinFocused) {
+      const nextPinInput = document.getElementById(
+        'terminal-unlock-pin-input'
+      ) as HTMLInputElement | null;
+      if (nextPinInput && !nextPinInput.disabled) {
+        nextPinInput.focus();
+        this.snapUnlockPinCaretToEnd(nextPinInput);
+      }
+    }
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -574,6 +698,20 @@ export class SilaBootController {
     }
 
     if (
+      isUnlockPinInput &&
+      this.lockPinInput.length > 0 &&
+      (e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'Home')
+    ) {
+      e.preventDefault();
+      this.snapUnlockPinCaretToEnd(pinInput);
+      return;
+    }
+
+    if (
       tag === 'INPUT' ||
       tag === 'TEXTAREA' ||
       tag === 'SELECT' ||
@@ -590,6 +728,7 @@ export class SilaBootController {
         pinInput.value = this.lockPinInput;
         syncLockPinSlotsDom(this.lockPinInput);
       }
+      this.snapUnlockPinCaretToEnd(pinInput);
       return;
     }
 
@@ -601,6 +740,7 @@ export class SilaBootController {
         pinInput.value = this.lockPinInput;
         syncLockPinSlotsDom(this.lockPinInput);
       }
+      this.snapUnlockPinCaretToEnd(pinInput);
       return;
     }
 
@@ -796,6 +936,7 @@ export class SilaBootController {
       el.value = this.lockPinInput;
       if (el.id === 'terminal-unlock-pin-input') {
         syncLockPinSlotsDom(this.lockPinInput);
+        this.snapUnlockPinCaretToEnd(el);
       }
       return;
     }
@@ -907,7 +1048,11 @@ export class SilaBootController {
         this.lockPinConfirmInput = '';
         this.lockReasonMessage = null;
 
-        await this.appendLocalAuditEntry({
+        if (this.bundle.activeCompany.id) {
+          saveTerminalSessionUnlock(this.bundle.activeCompany.id, updatedOwner.id);
+        }
+
+        void this.appendLocalAuditEntry({
           action: 'PIN_SETUP',
           targetType: 'member',
           targetId: updatedOwner.id,
@@ -915,7 +1060,7 @@ export class SilaBootController {
           outcome: 'allowed',
           actorOverride: updatedOwner,
         });
-        await this.appendLocalAuditEntry({
+        void this.appendLocalAuditEntry({
           action: 'PIN_UNLOCK_OK',
           targetType: 'terminal',
           targetId: updatedOwner.id,
@@ -1096,92 +1241,109 @@ export class SilaBootController {
       this.isUnlockingTerminal = true;
       this.lockErrorMessage = null;
       this.render();
-      try {
-        const matched = await verifyMemberPinHash(pin, member.pinHash);
-        const nowIso = new Date().toISOString();
-        if (!matched) {
-          const lockout = computeProgressiveLockout(member.pinFailedAttempts || 0);
-          const updatedFail: CompanyMember = {
-            ...member,
-            pinFailedAttempts: lockout.failedAttempts,
-            ...(lockout.lockedUntilIso
-              ? { pinLockedUntilIso: lockout.lockedUntilIso }
-              : { pinLockedUntilIso: undefined }),
-            updatedAtIso: nowIso,
-          };
-          await localDb.saveMember(updatedFail);
-          this.bundle = {
-            ...this.bundle,
-            members: this.bundle.members.map((m) =>
-              m.id === updatedFail.id ? updatedFail : m
-            ),
-          };
+      let unlockedToHandoff: CompanyMember | null = null;
+      const unlockTask = (async () => {
+        try {
+          const matched = await verifyMemberPinHash(pin, member.pinHash);
+          const nowIso = new Date().toISOString();
+          if (!matched) {
+            const lockout = computeProgressiveLockout(member.pinFailedAttempts || 0);
+            const updatedFail: CompanyMember = {
+              ...member,
+              pinFailedAttempts: lockout.failedAttempts,
+              ...(lockout.lockedUntilIso
+                ? { pinLockedUntilIso: lockout.lockedUntilIso }
+                : { pinLockedUntilIso: undefined }),
+              updatedAtIso: nowIso,
+            };
+            await localDb.saveMember(updatedFail);
+            this.bundle = {
+              ...this.bundle!,
+              members: this.bundle!.members.map((m) =>
+                m.id === updatedFail.id ? updatedFail : m
+              ),
+            };
+            this.lockPinInput = '';
+            this.lockPinErrorShake = true;
+            const lockNote =
+              lockout.lockoutSeconds > 0
+                ? ` Bloqueado por ${lockout.lockoutSeconds}s (${lockout.failedAttempts} tentativas).`
+                : '';
+            this.lockErrorMessage = `PIN incorreto para ${member.displayName}.${lockNote}`;
+            void this.appendLocalAuditEntry({
+              action: lockout.lockoutSeconds > 0 ? 'PIN_LOCKOUT' : 'PIN_UNLOCK_FAIL',
+              targetType: 'member',
+              targetId: member.id,
+              summary: `Tentativa falhada de desbloqueio para ${member.displayName} (tentativa #${lockout.failedAttempts}).`,
+              outcome: 'denied',
+              actorOverride: member,
+            });
+            this.isUnlockingTerminal = false;
+            this.render();
+            (
+              document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
+            )?.focus();
+            return;
+          }
+
+          const unlockedMember: CompanyMember =
+            (member.pinFailedAttempts || 0) > 0 || member.pinLockedUntilIso
+              ? {
+                  ...member,
+                  pinFailedAttempts: 0,
+                  pinLockedUntilIso: undefined,
+                  updatedAtIso: nowIso,
+                }
+              : member;
+          if (unlockedMember !== member) {
+            await localDb.saveMember(unlockedMember).catch(() => null);
+            this.bundle = {
+              ...this.bundle!,
+              members: this.bundle!.members.map((m) =>
+                m.id === unlockedMember.id ? unlockedMember : m
+              ),
+            };
+          }
           this.lockPinInput = '';
-          this.lockPinErrorShake = true;
-          const lockNote =
-            lockout.lockoutSeconds > 0
-              ? ` Bloqueado por ${lockout.lockoutSeconds}s (${lockout.failedAttempts} tentativas).`
-              : '';
-          this.lockErrorMessage = `PIN incorreto para ${member.displayName}.${lockNote}`;
+          this.lockErrorMessage = null;
+          this.lockReasonMessage = null;
+          this.pendingUnlockedMemberId = unlockedMember.id;
+          unlockedToHandoff = unlockedMember;
+          if (this.bundle?.activeCompany.id) {
+            saveTerminalSessionUnlock(this.bundle.activeCompany.id, unlockedMember.id);
+          }
+
           void this.appendLocalAuditEntry({
-            action: lockout.lockoutSeconds > 0 ? 'PIN_LOCKOUT' : 'PIN_UNLOCK_FAIL',
-            targetType: 'member',
-            targetId: member.id,
-            summary: `Tentativa falhada de desbloqueio para ${member.displayName} (tentativa #${lockout.failedAttempts}).`,
-            outcome: 'denied',
-            actorOverride: member,
+            action: 'PIN_UNLOCK_OK',
+            targetType: 'terminal',
+            targetId: unlockedMember.id,
+            summary: `Terminal desbloqueado por ${unlockedMember.displayName} (${formatRoleLabelPt(
+              resolveMemberBaseRole(unlockedMember)
+            )}).`,
+            outcome: 'allowed',
+            actorOverride: unlockedMember,
           });
+        } catch (err) {
+          this.lockErrorMessage =
+            err instanceof Error
+              ? err.message
+              : 'Falha ao validar PIN de operador.';
           this.isUnlockingTerminal = false;
           this.render();
-          (
-            document.getElementById('terminal-unlock-pin-input') as HTMLInputElement | null
-          )?.focus();
-          return;
         }
-
-        const unlockedMember: CompanyMember =
-          (member.pinFailedAttempts || 0) > 0 || member.pinLockedUntilIso
-            ? {
-                ...member,
-                pinFailedAttempts: 0,
-                pinLockedUntilIso: undefined,
-                updatedAtIso: nowIso,
-              }
-            : member;
-        if (unlockedMember !== member) {
-          await localDb.saveMember(unlockedMember).catch(() => null);
-          this.bundle = {
-            ...this.bundle,
-            members: this.bundle.members.map((m) =>
-              m.id === unlockedMember.id ? unlockedMember : m
-            ),
-          };
+      })();
+      this.activeUnlockPromise = unlockTask;
+      try {
+        await unlockTask;
+      } finally {
+        if (this.activeUnlockPromise === unlockTask) {
+          this.activeUnlockPromise = null;
         }
-        this.lockPinInput = '';
-        this.lockErrorMessage = null;
-        this.lockReasonMessage = null;
-
-        await this.appendLocalAuditEntry({
-          action: 'PIN_UNLOCK_OK',
-          targetType: 'terminal',
-          targetId: unlockedMember.id,
-          summary: `Terminal desbloqueado por ${unlockedMember.displayName} (${formatRoleLabelPt(
-            resolveMemberBaseRole(unlockedMember)
-          )}).`,
-          outcome: 'allowed',
-          actorOverride: unlockedMember,
-        });
-
+      }
+      if (unlockedToHandoff) {
         await this.handoffToFullApp({
-          unlockedMemberId: unlockedMember.id,
+          unlockedMemberId: (unlockedToHandoff as CompanyMember).id,
         });
-      } catch (err) {
-        this.lockErrorMessage =
-          err instanceof Error
-            ? err.message
-            : 'Falha ao validar PIN de operador.';
-        this.isUnlockingTerminal = false;
-        this.render();
       }
     }
   }
